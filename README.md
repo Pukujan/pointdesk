@@ -1,0 +1,66 @@
+# PointDesk
+
+[![Native checks](https://github.com/Pukujan/pointdesk/actions/workflows/check.yml/badge.svg)](https://github.com/Pukujan/pointdesk/actions/workflows/check.yml)
+
+Point at a button and ask your coding agent what it does. PointDesk returns one image of the display under the pointer, with a cyan ring at the spot. Your agent can use its existing project context to explain the UI or change the code.
+
+PointDesk is a local **MCP server over stdio** for macOS and Windows. It starts in view-only mode. You can opt into a single click, scroll, short text insertion or navigation key on a fresh frame. Voice depends on the host forwarding speech to a tool-capable agent and supporting image responses.
+
+![A synthetic frame with a cyan ring over one of six colored shapes](https://raw.githubusercontent.com/Pukujan/pointdesk/main/docs/example.jpg)
+
+## Start with a safe test
+
+Download the [Mac or Windows build](https://github.com/Pukujan/pointdesk/releases/latest) and extract both files into the same folder, or build from source below. Use Python 3.9 or newer. There is no pip install. The Mac build is ad hoc signed, without Apple notarization. Windows builds are unsigned. If your device blocks downloaded binaries, use the source build or your organization's approved software process.
+
+From the extracted folder, print a **demo-only** configuration and add the resulting server to your client. For Windows use `py -3` in place of `python3` throughout.
+
+```sh
+python3 -I pointdesk.pyz config --demo
+```
+
+Ask “Use PointDesk in test mode. What color and shape am I pointing at?” The answer is only in the image. In demo mode, even a current capture is synthetic and all input is simulated. For an end-to-end test ask for a current frame reserved for an action, followed by one click at the ring. Expect `simulated: true` and `input_sent: false`.
+
+## Install for your user account
+
+Pick one command from the extracted folder. Each installs a versioned copy under `~/.pointdesk` and registers a new user-level entry with the named client. Choose the mode before registering. Existing registrations are left in place.
+
+| Access | Example |
+| --- | --- |
+| One image on request | `python3 -I pointdesk.pyz install --client codex` |
+| Selected Mac apps | `python3 -I pointdesk.pyz install --client antigravity --allow-app com.apple.TextEdit` |
+| Selected Windows apps | `py -3 -I pointdesk.pyz install --client codex --allow-app notepad.exe` |
+| Ordinary foreground apps | `python3 -I pointdesk.pyz install --client codex --foreground` |
+
+Repeat for other clients on the same computer. Supported automatic registrations are `codex`, `antigravity`, `cursor`, `claude-code` and `claude-desktop`. CLI registrations require the corresponding CLI. The JSON clients receive one merged server entry and a private sibling backup when a file already exists. You can instead print a config with `config` and your chosen mode, review the command and arguments, and enter them manually. That command points to the current copy, so keep the two files together.
+
+**Access matters.** Any connected agent with an input-enabled configuration can issue input on the unlocked desktop while the server is available. Enable it only for trusted clients. Broad foreground mode includes sensitive apps. The service does not independently authenticate the speaker or confirm intent. App name filters are operating conveniences, not security boundaries. Honor host approval rules and denied sites. Never use this to bypass permissions, input secrets, make unattended decisions, or approve security dialogs.
+
+### Permissions and clients
+
+- **Mac** requires macOS 14 or later. Run `python3 -I pointdesk.pyz doctor --foreground` to check the launching process without a screenshot. Under System Settings → Privacy & Security, check Screen & System Audio Recording and, for input, Accessibility for the process macOS identifies. For a local Accessibility prompt, launch `./pointdesk-native --request-accessibility` yourself. The MCP endpoint cannot trigger this command. Different host apps and new builds may be treated separately by macOS.
+- **Windows** targets x64 Windows 10 (1703+) or Windows 11 with .NET Framework 4.x on an unlocked interactive desktop. Run it normally, without administrator rights. The status command reports unknown permission flags on Windows. Input is refused for elevated processes and secure desktops.
+- **Codex** uses a local MCP server. Reload the connection from [MCP settings](https://learn.chatgpt.com/docs/extend/mcp) if an existing conversation has an old list. Select PointDesk explicitly if another screenshot tool is present.
+- **Antigravity** uses the [MCP servers](https://antigravity.google/docs/mcp/) panel. Refresh or restart the server there. Verify tool use in the coding conversation before trying [Voice](https://antigravity.google/docs/voice-mode/).
+- **DeepSeek Harness** can import an existing Codex registration from Plugins → Connectors → Import MCP servers, or use Local command and the printed command and arguments. Some builds put [Connectors](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/client-ui-connectors/README.md) under Experimental plugins. Enable attachments and use an image-capable model. [Voice Input](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/experimental/client-ui-voice-input/README.md) may only populate a draft.
+
+## How an action works
+
+1. For an explicit request, use `screen_snapshot` with `{"mode":"current","for_action":true}`. The message contains the image, pixel dimensions, sampled pointer location, foreground app and a one-use frame ID. Ordinary viewing omits `for_action`. Use `status` or `test` for diagnostics.
+2. Within 20 seconds call `desktop_action` with that `frame_id` and an `action`. For `click` or `scroll`, omit both coordinates to target the ring or supply both `x` and `y` in image pixels from the top left. Buttons are left and right. Scroll uses 1–20 lines, positive down. Type supports single-line Unicode up to 512 UTF-16 units. Keys are enter, escape, tab, backspace and the four arrows.
+3. Confirm the effect before doing more. The server checks foreground identity and geometry, not page contents. A web page can change in the same window. Native controls use OS accessibility information, so unsupported fields may refuse input and custom password widgets may not be detected. Mac text insertion requires a writable Accessibility selection. Windows input can move your physical pointer.
+
+Only one PointDesk agent per OS user can reserve an action at a time. Closing the client normally releases the reservation. An abandoned reservation expires. The lock does not coordinate with other software. To stop new live input across PointDesk clients, run `python3 -I pointdesk.pyz pause`. Use `resume` to re-enable configured clients. This does not interrupt an event already dispatched. To stop viewing too, disable or remove the server in each client's MCP settings and close the connections.
+
+No listening port, screen history, microphone, clipboard or continuous watching. Screenshots include all visible windows on the sampled display. Images and arguments go to the requesting client, which can retain or send them to its model. The local lock stores only a short-lived opaque reservation and timing data.
+
+## Build from source
+
+Clone the repository and run the following from its root. On Mac use Xcode Command Line Tools. On Windows use the built-in x64 .NET Framework C# compiler and Python. The build writes to `dist/` and does not edit settings.
+
+```sh
+python3 -I build.py
+python3 -B -m unittest discover -s tests -v
+python3 -I dist/pointdesk.pyz config --demo
+```
+
+For a one-command source install, use `python3 -I build.py --install --client codex` with your preferred mode. On Mac, `python3 -B tests/codex_offline.py` runs an optional isolated Codex test with networking disabled. CI compiles both platforms and tests synthetic frames and simulated input. CI never sends a live click.
