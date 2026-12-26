@@ -47,7 +47,7 @@ def main():
                     "UIAutomationClient", "UIAutomationTypes", "WindowsBase"]
             subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64", "/optimize+",
                             "/lib:" + str(framework / "WPF"), *["/r:" + r + ".dll" for r in refs],
-                            "/out:" + str(work / binary), "native/Windows.cs"], check=True)
+                            "/out:" + str(work / binary), str(root / "native" / "Windows.cs")], check=True)
         else:
             parser.error("Build on macOS 14+ or Windows x64")
         zipapp.create_archive(root / "pointdesk", work / archive.name,
