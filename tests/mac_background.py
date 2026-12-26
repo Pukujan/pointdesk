@@ -37,7 +37,7 @@ def build_sample(root, bundle_id):
 
 
 def exercise(root, server):
-    bundle_id = "org.pointdesk.scratch." + root.name
+    bundle_id = "org.pointdesk.installer-sample." + root.name
     ids = count(1)
 
     def rpc(method, **params):

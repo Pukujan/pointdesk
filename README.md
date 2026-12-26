@@ -47,7 +47,7 @@ Repeat for other clients on the same computer. Supported automatic registrations
 
 ## Work in another window
 
-Use `--workspace` to opt into these tools. The original `--foreground` and per-app modes keep their original scope. The demo exposes four tools, using a single mock app. Existing clients must be restarted or reconnected after upgrading. To upgrade a registration, run `config --workspace` on the new copy, review the output and replace just that server entry in your client.
+Use `--workspace` to opt into these tools. The `--foreground` and per-app modes expose only the screenshot and foreground tools. The demo exposes four tools, using a single mock app. Existing clients must be restarted or reconnected after upgrading. To upgrade a registration, run `config --workspace` on the new copy, review the output and replace just that server entry in your client.
 
 | What you ask | What PointDesk does |
 | --- | --- |
@@ -56,6 +56,12 @@ Use `--workspace` to opt into these tools. The original `--foreground` and per-a
 | “Fill the search box in the other window.” | Finds an accessible field by its exact label and replaces the value. |
 | “Press Apply without switching apps.” | Invokes the named button directly through Accessibility or Windows UI Automation. |
 | “Minimize that window” or “Quit the app.” | Requests a normal state change. An app can decline, ask about unsaved changes or stay open. |
+
+### App scope
+
+PointDesk 0.2.1 includes personal browser windows and system settings apps. Signed-in windows are part of the same desktop. An app name containing “installer” or a window title mentioning “settings” no longer prevents control. Normal Mac activation and quit requests work even without an accessible window. Use `--exclude-app` if you want to omit a specific application from control.
+
+PointDesk still checks window ownership and respects secure input and system authentication. Input to password fields and security prompts is unsupported. A sign-in field elsewhere on the page does not prevent a click on another control. Background commands depend on the app exposing the requested control.
 
 ### Tool sequence for a background task
 

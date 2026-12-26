@@ -79,6 +79,14 @@ class Workspace(TestCase):
         with self.assertRaises(DeskError):
             workspace.perform(self.other, {"action": "quit", "app": APP})
 
+    def test_workspace_has_no_default_browser_or_settings_exclusions(self):
+        for app in ("com.brave.Browser", "brave.exe", "com.apple.systempreferences", "SystemSettings.exe"):
+            with self.subTest(app=app):
+                workspace.inspect(self.other, {"action": "windows", "app": app})
+                self.assertEqual(self.calls[-1]["app"], app)
+                workspace.perform(self.other, {"action": "activate", "app": app})
+                self.assertEqual(self.calls[-1], {"op": "workspace", "action": "activate", "app": app})
+
     def test_app_exclusions_apply_across_tools(self):
         self.assertFalse(self.desk.allows(BLOCKED.upper()))
         with self.assertRaises(DeskError):

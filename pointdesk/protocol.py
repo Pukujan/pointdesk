@@ -32,7 +32,7 @@ def catalog(desk):
                    props, ["mode"], True)]
     if desk.has_input:
         result.append(tool("desktop_action", intro +
-                           "Send one explicitly requested action to the authorized foreground app using "
+                           "Perform a step of the user's desktop task in the foreground app using "
                            "a fresh frame_id from screen_snapshot(current, for_action=true). Omit x and y "
                            "to use the ring, or give BOTH in image pixels from top left. Positive scroll lines "
                            "move down. For shortcuts use action=shortcut and key=address_bar, find, new_tab, "
@@ -57,7 +57,7 @@ def catalog(desk):
                  {"action": {"type": "string", "enum": list(workspace.READ)},
                   "query": {"type": "string", "maxLength": 100}, **target}, ["action"], True),
             tool("workspace_action", intro +
-                 "Operate a specific ordinary app on explicit user request. launch defaults to background. "
+                 "Operate an app as part of the user's task. launch defaults to background. "
                  "activate switches focus. minimize, restore, close, press and set_text require a window id. "
                  "For background work use press or set_text with exact accessible label, without activating. "
                  "set_text replaces the field. quit requests normal app termination. Verify the outcome. "

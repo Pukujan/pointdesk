@@ -1,4 +1,4 @@
-"""Local, foreground-only desktop operations. No TCP listener or desktop polling."""
+"""Local desktop operations. No TCP listener or desktop polling."""
 import base64
 import contextlib
 import json
@@ -11,7 +11,7 @@ import sys
 import time
 import unicodedata
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SHORTCUTS = ("copy", "paste", "cut", "select_all", "undo", "redo", "find", "save",
              "new_window", "new_tab", "close_tab", "address_bar", "reload", "zoom_in", "zoom_out")
 TTL = 20

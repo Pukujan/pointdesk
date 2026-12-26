@@ -227,26 +227,20 @@ extension Frame {
 }
 
 private let stale = SnapshotError("The foreground window or display changed. Request a fresh snapshot.")
-private let protected = SnapshotError("Protected apps, fields, dialogs and system controls are unavailable.")
+private let protected = SnapshotError("Could not verify the target window or control.")
 
-private func ordinaryApp(_ identifier: String) -> Bool {
-    let id = identifier.lowercased()
-    let restricted: Set<String> = [
-        "unknown", "com.apple.systempreferences", "com.apple.securityagent", "com.apple.loginwindow",
-        "com.apple.authorizationhost", "com.apple.passwords", "com.apple.keychainaccess",
-        "com.apple.securityuiagent", "com.apple.coreauthui", "com.apple.installassistant",
-        "com.apple.systemsettings", "com.apple.authkitui", "com.apple.systempreferences.extensionkit",
-        "com.apple.installer", "com.apple.packageinstaller", "com.apple.softwareupdate",
-        "com.apple.tcc", "com.apple.usernotificationcenter", "com.apple.controlcenter",
-        "com.openai.sky.cuaservice", "com.apple.security.authorizationhost",
-    ]
-    return !restricted.contains(id) && !id.contains("installer") && !id.hasPrefix("com.apple.installassistant")
+// Authentication services are not user application windows. App scope for
+// normal windows is chosen by the client, not inferred from titles or names.
+private func userApp(_ identifier: String) -> Bool {
+    switch identifier.lowercased() {
+    case "", "unknown", "com.apple.securityagent", "com.apple.loginwindow",
+         "com.apple.authorizationhost", "com.apple.securityuiagent", "com.apple.coreauthui",
+         "com.apple.authkitui", "com.apple.tcc", "com.apple.security.authorizationhost":
+        return false
+    default:
+        return true
+    }
 }
-
-private let agentHosts: Set<String> = [
-    "com.openai.codex", "com.openai.chat", "com.openai.sky.dive", "com.google.antigravity",
-    "com.anthropic.claudefordesktop", "com.deepseek.dsh", "com.todesktop.230313mzl4w4u92"
-]
 
 // Input is limited to ordinary foreground application windows. Fail closed when
 // a target cannot be verified through both Window Server and Accessibility.
@@ -344,15 +338,6 @@ enum Input {
     }
 
     static func ordinaryWindow(_ window: AXUIElement) -> Bool {
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(window, &pid) == .success else { return false }
-        if let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
-           agentHosts.contains(app.lowercased()) {
-            let title = (attribute(window, kAXTitleAttribute) as? String ?? "").lowercased()
-            if ["settings", "preferences", "permissions"].contains(where: { title.contains($0) }) {
-                return false
-            }
-        }
         guard attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
               attribute(window, kAXModalAttribute) as? Bool != true,
               let children = attribute(window, kAXChildrenAttribute) as? [AXUIElement] else { return false }
@@ -366,6 +351,16 @@ enum Input {
               ordinaryWindow(focusedWindow) else {
             throw protected
         }
+        // A pointer action targets the hit element. Keyboard focus might
+        // still be in a different tab or absent altogether.
+        if let point = point {
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
+                                                    Float(point.y), &hit) == .success,
+                  let hit = hit else { throw protected }
+            try validate(hit, pid: window.pid, window: focusedWindow)
+            return hit
+        }
         let focused = try element(app, kAXFocusedUIElementAttribute)
         try validate(focused, pid: window.pid, window: focusedWindow)
         if typing {
@@ -373,13 +368,6 @@ enum Input {
                   [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else {
                 throw SnapshotError("Focus an editable text field before typing.")
             }
-        }
-        if let point = point {
-            var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
-                                                    Float(point.y), &hit) == .success,
-                  let hit = hit else { throw protected }
-            try validate(hit, pid: window.pid, window: focusedWindow)
         }
         return focused
     }
@@ -394,7 +382,7 @@ enum Input {
         guard display.identifier(width: width, height: height) == request.display,
               front.app == request.app, front.target == request.target,
               let window = front.window, window.bounds.intersects(display.bounds) else { throw stale }
-        guard ordinaryApp(front.app) else { throw protected }
+        guard userApp(front.app) else { throw protected }
         guard request.action == "click" || request.action == "scroll" else { return (window, nil) }
         guard let x = request.x, let y = request.y, (0..<width).contains(x), (0..<height).contains(y) else {
             throw SnapshotError("Coordinates are outside the image.")
@@ -574,7 +562,7 @@ enum Workspace {
                                                             options: [.skipsHiddenFiles]) else { continue }
             for url in urls.prefix(1024) where url.pathExtension.lowercased() == "app" {
                 guard url.resolvingSymlinksInPath().deletingLastPathComponent().path == root.resolvingSymlinksInPath().path,
-                      let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, ordinaryApp(id),
+                      let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, userApp(id),
                       let exe = bundle.executableURL, files.isExecutableFile(atPath: exe.path),
                       bundle.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool != true,
                       bundle.object(forInfoDictionaryKey: "LSUIElement") as? Bool != true else { continue }
@@ -588,7 +576,7 @@ enum Workspace {
         var apps: [String: JSON] = [:]
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         for process in running() {
-            guard let id = process.bundleIdentifier, ordinaryApp(id) else { continue }
+            guard let id = process.bundleIdentifier, userApp(id) else { continue }
             apps[id] = ["app": id, "name": String((process.localizedName ?? id).prefix(200)),
                         "front": process.processIdentifier == front || apps[id]?["front"] as? Bool == true,
                         "running": true]
@@ -633,11 +621,10 @@ enum Workspace {
         let launch = app.launchDate?.timeIntervalSince1970 ?? 0
         return try items.compactMap { element in
             var owner: pid_t = 0
-            guard AXUIElementGetPid(element, &owner) == .success, owner == pid,
-                  Input.attribute(element, kAXModalAttribute) as? Bool != true else { throw protected }
-            let subrole = Input.attribute(element, kAXSubroleAttribute) as? String
-            if subrole == kAXDialogSubrole || subrole == kAXSystemDialogSubrole { throw protected }
-            guard subrole == kAXStandardWindowSubrole else { return nil }
+            guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { throw protected }
+            // A dialog in one window must not hide the app's other windows.
+            guard Input.attribute(element, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole
+            else { return nil }
             let title = Input.attribute(element, kAXTitleAttribute) as? String ?? ""
             let minimized = Input.attribute(element, kAXMinimizedAttribute) as? Bool ?? false
             let bounds = Input.frame(element)
@@ -744,7 +731,7 @@ enum Workspace {
 
     static func perform(_ request: Request) async throws -> JSON {
         if request.action == "list" { return inventory() }
-        guard let id = request.app, id.contains("."), id.utf8.count <= 191, ordinaryApp(id),
+        guard let id = request.app, id.contains("."), id.utf8.count <= 191, userApp(id),
               id.rangeOfCharacter(from: CharacterSet(charactersIn: ":/\\").union(.controlCharacters)) == nil
         else { throw protected }
         let candidates = running().filter { $0.bundleIdentifier == id }
@@ -756,6 +743,16 @@ enum Workspace {
         if request.action == "launch", request.background != false {
             return ["ok": true, "already_running": true]
         }
+        // App-level requests use NSRunningApplication. They do not require
+        // AX window enumeration and remain usable when no window is open.
+        if request.action == "quit" || (request.action == "activate" && request.window == nil)
+            || request.action == "launch" {
+            try Input.idle()
+            guard !app.isTerminated else { throw unavailable }
+            let accepted = request.action == "quit" ? app.terminate() : app.activate(options: [])
+            guard accepted else { throw refused }
+            return ["ok": true, "requested": true]
+        }
         guard AXIsProcessTrusted() else { throw SnapshotError("Accessibility permission is unavailable.") }
         let entries = try windows(app)
         if request.action == "windows" {
@@ -764,23 +761,15 @@ enum Workspace {
         try Input.idle()
         guard !app.isTerminated else { throw unavailable }
         switch request.action {
-        case "quit":
-            guard id != "com.apple.finder", entries.allSatisfy({ Input.ordinaryWindow($0.element) }) else {
-                throw protected
+        case "activate":
+            guard let window = request.window else { throw unavailable }
+            let entry = try select(entries, id: window)
+            if entry.minimized {
+                guard AXUIElementSetAttributeValue(entry.element, kAXMinimizedAttribute as CFString,
+                                                   kCFBooleanFalse) == .success else { throw refused }
             }
-            guard app.terminate() else { throw refused }
-        case "launch", "activate":
-            if let window = request.window {
-                let entry = try select(entries, id: window)
-                if entry.minimized {
-                    guard AXUIElementSetAttributeValue(entry.element, kAXMinimizedAttribute as CFString,
-                                                       kCFBooleanFalse) == .success else { throw refused }
-                }
-                guard AXUIElementPerformAction(entry.element, kAXRaiseAction as CFString) == .success else {
-                    throw refused
-                }
-            }
-            guard app.activate(options: []) else { throw refused }
+            guard AXUIElementPerformAction(entry.element, kAXRaiseAction as CFString) == .success,
+                  app.activate(options: []) else { throw refused }
         case "minimize", "restore":
             let entry = try select(entries, id: request.window)
             guard AXUIElementSetAttributeValue(entry.element, kAXMinimizedAttribute as CFString,

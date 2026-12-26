@@ -6,7 +6,7 @@ private func mark(_ file: String, in root: URL) {
 }
 
 private func identifier(_ root: URL) -> String {
-    "org.pointdesk.scratch." + root.lastPathComponent
+    "org.pointdesk.installer-sample." + root.lastPathComponent
 }
 
 // LaunchServices can start a regular UI app without making it active. Keep the

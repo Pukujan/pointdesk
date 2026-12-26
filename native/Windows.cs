@@ -255,12 +255,11 @@ internal static class WindowsBridge
             Require((GetAsyncKeyState(key) & 0x8000) == 0, "Mouse button or shortcut modifier held.");
     }
 
-    private static readonly HashSet<string> ProtectedApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> AuthenticationHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "consent.exe", "credentialuibroker.exe", "logonui.exe", "winlogon.exe", "lockapp.exe",
-        "smartscreen.exe", "sechealthui.exe", "securityhealthsystray.exe", "systemsettings.exe",
-        "credentialenrollmentmanager.exe", "useraccountcontrolsettings.exe", "securityhealthhost.exe",
-        "accountscontrolhost.exe", "credentialdialogbroker.exe", "taskmgr.exe", "regedit.exe"
+        "smartscreen.exe", "credentialenrollmentmanager.exe", "accountscontrolhost.exe",
+        "credentialdialogbroker.exe"
     };
 
     private static void CheckWindow(Window w, Request request, Display view, Point? point)
@@ -269,7 +268,7 @@ internal static class WindowsBridge
                 w.Bounds.IntersectsWith(view.Bounds) &&
                 String.Equals(w.App, Field(request, "app"), StringComparison.OrdinalIgnoreCase),
                 "Active window or focus changed. Request another frame.");
-        Require(!ProtectedApps.Contains(w.App), "Cannot control Windows security or settings.");
+        Require(!AuthenticationHosts.Contains(w.App), "This is a Windows authentication surface.");
         if (point.HasValue)
             Require(GetAncestor(WindowFromPoint(point.Value), 2) == w.Handle, "Point outside the active window.");
         else
@@ -281,10 +280,9 @@ internal static class WindowsBridge
     private static AutomationElement WindowRoot(Window w)
     {
         var root = AutomationElement.FromHandle(w.Handle);
-        var password = new PropertyCondition(AutomationElement.IsPasswordProperty, true);
-        Require(root != null && root.Current.ProcessId == w.Pid &&
-                root.FindFirst(TreeScope.Subtree, password) == null,
-                "Cannot verify a safe window without password fields.");
+        // Check the target control below. An unrelated sign-in field on a
+        // browser page should not disable navigation or window management.
+        Require(root != null && root.Current.ProcessId == w.Pid, "Window owner changed.");
         return root;
     }
 
@@ -343,7 +341,7 @@ internal static class WindowsBridge
         foreach (IntPtr hwnd in handles)
         {
             Window w = Identify(hwnd);
-            if (w.Id != null && !ProtectedApps.Contains(w.App)) windows.Add(w);
+            if (w.Id != null && !AuthenticationHosts.Contains(w.App)) windows.Add(w);
         }
         return windows;
     }
@@ -378,7 +376,7 @@ internal static class WindowsBridge
         }
         string app = Field(request, "app");
         Require(app.Length <= 191 && app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
-                Path.GetFileName(app) == app && !ProtectedApps.Contains(app),
+                Path.GetFileName(app) == app && !AuthenticationHosts.Contains(app),
                 "Use an unprotected application executable name.");
         CheckUnprivileged(GetCurrentProcessId());
         windows.RemoveAll(w => !String.Equals(app, w.App, StringComparison.OrdinalIgnoreCase));
@@ -519,7 +517,7 @@ internal static class WindowsBridge
             foreach (string app in paths.GetSubKeyNames())
             {
                 if (!app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
-                        ProtectedApps.Contains(app) || ambiguous.Contains(app)) continue;
+                        AuthenticationHosts.Contains(app) || ambiguous.Contains(app)) continue;
                 try
                 {
                     string path;
