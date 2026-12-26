@@ -11,7 +11,9 @@ import sys
 import time
 import unicodedata
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+SHORTCUTS = ("copy", "paste", "cut", "select_all", "undo", "redo", "find", "save",
+             "new_window", "new_tab", "close_tab", "address_bar", "reload", "zoom_in", "zoom_out")
 TTL = 20
 KEYS = ("enter", "escape", "tab", "backspace", "up", "down", "left", "right")
 
@@ -129,10 +131,18 @@ class Gate:
         require(not self.paused.exists(), "PointDesk input was paused locally.")
 
 
+def single_line(value, limit=512):
+    require(isinstance(value, str) and 0 < len(value) <= limit
+            and not any(unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} for c in value)
+            and len(value.encode("utf-16-le")) <= limit * 2,
+            f"Use plain single-line text up to {limit} UTF-16 units.")
+    return value
+
+
 def validate_action(args, frame):
     kind = args.get("action")
-    fields = {"click": {"x", "y", "button"}, "scroll": {"x", "y", "lines"},
-              "type": {"text"}, "key": {"key"}}
+    fields = {"click": {"x", "y", "button", "count"}, "scroll": {"x", "y", "lines"},
+              "type": {"text"}, "key": {"key"}, "shortcut": {"key"}}
     require(isinstance(kind, str) and kind in fields, "Unknown action.")
     require(set(args) <= fields[kind] | {"action", "frame_id"}, "Unexpected action fields.")
     out = {"op": "act", "action": kind}
@@ -147,30 +157,32 @@ def validate_action(args, frame):
     if kind == "click":
         out["button"] = args.get("button", "left")
         require(out["button"] in ("left", "right"), "Invalid button.")
+        count = args.get("count", 1)
+        require(type(count) is int and count in (1, 2), "Click count must be 1 or 2.")
+        out["count"] = count
     elif kind == "scroll":
         v = args.get("lines")
         require(type(v) is int and 0 < abs(v) <= 20, "Use 1–20 lines, positive down or negative up.")
         out["lines"] = v
-    elif kind == "key":
-        require(args.get("key") in KEYS, "Unsupported key.")
+    elif kind in ("key", "shortcut"):
+        require(args.get("key") in (KEYS if kind == "key" else SHORTCUTS), "Unsupported key or shortcut.")
         out["key"] = args["key"]
     else:
-        value = args.get("text")
-        require(isinstance(value, str) and 0 < len(value) <= 512
-                and not any(unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} for c in value)
-                and len(value.encode("utf-16-le")) <= 1024,
-                "Type plain single-line text only, up to 512 UTF-16 units.")
-        out["text"] = value
+        out["text"] = single_line(args.get("text"))
     return out
 
 
 class Desktop:
-    def __init__(self, allowed=(), *, demo=False, foreground=False, root=None, invoke=native):
+    def __init__(self, allowed=(), *, demo=False, foreground=False, workspace=False, exclude=(),
+                 root=None, invoke=native):
         self.allowed = {app_name(app) for app in allowed}
         self.demo = demo
-        self.foreground = foreground
-        require(sum((bool(self.allowed), self.demo, self.foreground)) <= 1,
-                "Choose one of demo, foreground or selected applications.")
+        self.workspace = workspace or demo
+        self.foreground = foreground or workspace
+        self.excluded = {app_name(app) for app in exclude}
+        require(sum((bool(self.allowed), demo, foreground, workspace)) <= 1,
+                "Choose one of demo, workspace, foreground or selected applications.")
+        require(not self.excluded or self.foreground, "App exclusions require foreground or workspace mode.")
         self.gate = Gate(root if root is not None else Path.home() / ".pointdesk")
         self.invoke = invoke
         self.pending = None
@@ -181,6 +193,7 @@ class Desktop:
 
     def allows(self, name):
         return (isinstance(name, str) and name.casefold() not in ("", "unavailable", "unknown", "pointdesk.test")
+                and name.casefold() not in self.excluded
                 and (self.foreground or name.casefold() in self.allowed))
 
     def snapshot(self, args):
@@ -196,7 +209,7 @@ class Desktop:
             info = {key: data.get(key) for key in ("app", "capture", "control")}
             info.update({key: data[key] for key in ("accessibility", "post_events") if key in data})
             info.update(demo=self.demo, input_configured=self.foreground or bool(self.allowed),
-                        foreground_mode=self.foreground,
+                        foreground_mode=self.foreground, workspace_mode=self.workspace and not self.demo,
                         paused=self.gate.paused.exists(), app_allowed=self.allows(info["app"]))
             return [encode_text(info)]
         # A later view in this session always invalidates its earlier action token.

@@ -1,6 +1,7 @@
 """No test calls a desktop API. Only the synthetic native fixture runs outside mocks."""
 import base64
 import io
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -14,7 +15,7 @@ from bridge import Desktop, DeskError, Gate, TTL, app_name
 from protocol import Server, serve
 from setup_clients import register_json
 
-BINARY = ROOT / "dist" / "pointdesk.pyz"
+BINARY = ROOT / os.environ.get("POINTDESK_TEST_BUILD", "dist") / "pointdesk.pyz"
 RESERVE = {"mode": "current", "for_action": True}
 
 
@@ -195,7 +196,8 @@ class Portable(TestCase):
                 init = call(rpc(1, "initialize", protocolVersion="2025-06-18"))
                 self.assertEqual(init["protocolVersion"], "2025-06-18")
                 tools = call(rpc(2, "tools/list"))["tools"]
-                self.assertEqual(len(tools), 2)
+                self.assertEqual({t["name"] for t in tools}, {"screen_snapshot", "desktop_action",
+                                                             "workspace_inspect", "workspace_action"})
                 reply = call(rpc(3, "tools/call", name="screen_snapshot", arguments=RESERVE))
                 self.assertFalse(reply["isError"], str(reply["content"][0])[:180])
                 details = meta(reply["content"])

@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 
-ARCHIVE = Path(__file__).resolve().parents[1] / "dist" / "pointdesk.pyz"
+ARCHIVE = Path(__file__).resolve().parents[1] / os.environ.get("POINTDESK_TEST_BUILD", "dist") / "pointdesk.pyz"
 SERVER = "pointdesk"
 
 
@@ -50,7 +50,7 @@ def verify(proc, cwd):
                   approvalPolicy="never")["thread"]["id"]
     servers = call("mcpServerStatus/list", threadId=thread, serverName=SERVER)["data"]
     tools = next((s["tools"] for s in servers if s["name"] == SERVER), {})
-    for name in ("screen_snapshot", "desktop_action"):
+    for name in ("screen_snapshot", "desktop_action", "workspace_inspect", "workspace_action"):
         if not tools.get(name, {}).get("description", "").startswith("DEMO."):
             raise RuntimeError(f"Refusing to proceed without the demo version of {name}")
 
@@ -66,7 +66,12 @@ def verify(proc, cwd):
     if (result.get("action") != "click" or result.get("simulated") is not True
             or result.get("input_sent") is not False):
         raise RuntimeError("Expected a simulated click with no input sent")
-    print("PASS: Codex discovered both demo tools, received a synthetic JPEG and simulated a click. No input sent.")
+    apps, _ = tool("workspace_inspect", action="list", query="sample")
+    app, = apps["apps"]
+    result, _ = tool("workspace_action", action="launch", app=app["app"])
+    if not result.get("simulated") or result.get("input_sent") is not False:
+        raise RuntimeError("Expected a simulated launch")
+    print("PASS: Codex discovered four demo tools, received a JPEG, simulated a click and launched a mock app.")
 
 
 def timeout(*_):

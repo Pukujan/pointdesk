@@ -1,0 +1,80 @@
+"""Address an application by ID and a window by opaque ID. No arbitrary commands."""
+from bridge import app_name, encode_text, require, single_line
+
+READ = ("list", "windows", "controls")
+WRITE = ("launch", "activate", "minimize", "restore", "close", "quit", "press", "set_text")
+WINDOW = ("controls", "minimize", "restore", "close", "press", "set_text")
+LABELED = ("press", "set_text")
+
+
+def plan(desk, args, *, change):
+    require(desk.workspace, "Workspace tools are not enabled.")
+    action = args.get("action")
+    require(action in (WRITE if change else READ), "Unsupported workspace operation.")
+    request = {"op": "workspace", "action": action}
+    if action == "list":
+        require(set(args) <= {"action", "query"}, "List accepts only an optional query.")
+        if "query" in args:
+            single_line(args["query"], 100)
+        return request
+    name = args.get("app")
+    app_name(name)
+    require(desk.allows(name) or (desk.demo and name == "pointdesk.test"),
+            "This application is excluded from PointDesk control.")
+    request["app"] = name
+    if action in WINDOW or (action == "activate" and "window" in args):
+        request["window"] = single_line(args.get("window"))
+    if action in LABELED:
+        label = single_line(args.get("label"), 200)
+        require(label.strip(), "Use an exact, nonempty control label.")
+        request["label"] = label
+    if action == "set_text":
+        request["text"] = single_line(args.get("text"))
+    if action == "launch":
+        request["background"] = args.get("background", True)
+        require(type(request["background"]) is bool, "background must be a boolean.")
+    require(set(args) <= request.keys() - {"op"}, "Unexpected fields for this workspace action.")
+    return request
+
+
+def simulated(request):
+    action = request["action"]
+    require(action == "list" or request["app"] == "pointdesk.test", "Select the demo app.")
+    if "window" in request:
+        require(request["window"] == "sample", "Unknown demo window.")
+    if action == "list":
+        return {"apps": [{"name": "Sample", "app": "pointdesk.test", "running": True, "front": False}]}
+    if action == "windows":
+        return {"windows": [{"id": "sample", "title": "Test window", "minimized": False}]}
+    if action == "controls":
+        return {"controls": [{"label": "Check sample", "role": "button"},
+                             {"label": "Sample text", "role": "field"}]}
+    return {"ok": True, "simulated": True, "input_sent": False, "action": action}
+
+
+def inspect(desk, args):
+    request = plan(desk, args, change=False)
+    result = simulated(request) if desk.demo else desk.invoke(request)
+    if request["action"] == "list":
+        query = args.get("query", "").casefold().strip()
+        rows = [app for app in result["apps"]
+                if (desk.demo or desk.allows(app["app"]))
+                and (query in app["app"].casefold() or query in app["name"].casefold())]
+        rows.sort(key=lambda app: (not app["front"], not app["running"], app["name"].casefold()))
+        result = {"apps": rows[:100], "truncated": len(rows) > 100 or bool(result.get("truncated"))}
+    if desk.demo:
+        result["simulated"] = True
+    return [encode_text(result)]
+
+
+def perform(desk, args):
+    request = plan(desk, args, change=True)
+    # Changing app state makes any old foreground snapshot unsafe to reuse.
+    if desk.pending:
+        desk.release()
+    with desk.gate.locked() as handle:
+        desk.gate.check()
+        require(desk.gate.read(handle) is None, "Another agent reserved an action. No input sent.")
+        result = simulated(request) if desk.demo else desk.invoke(request)
+        require(result.get("ok") is True, "Result uncertain. Check the app before doing anything else.")
+        return [encode_text(result)]

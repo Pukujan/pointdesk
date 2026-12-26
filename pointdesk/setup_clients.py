@@ -12,12 +12,17 @@ from bridge import VERSION, app_name, require
 CLIENTS = ("codex", "antigravity", "cursor", "claude-code", "claude-desktop")
 
 
-def entry(archive, apps=(), demo=False, foreground=False):
+def entry(archive, apps=(), demo=False, foreground=False, workspace=False, exclude=()):
     args = ["-I", str(archive)]
     if demo:
         args.append("--demo")
     if foreground:
         args.append("--foreground")
+    if workspace:
+        args.append("--workspace")
+    for value in exclude:
+        app_name(value)
+        args += ["--exclude-app", value]
     for value in apps:
         app_name(value)
         args += ["--allow-app", value]
@@ -88,11 +93,11 @@ def register(client, spec):
     print("Registered PointDesk for", client)
 
 
-def install(archive, client, apps, demo, foreground=False):
+def install(archive, client, apps, demo, foreground=False, workspace=False, exclude=()):
     binary = "pointdesk-native.exe" if os.name == "nt" else "pointdesk-native"
     dest = Path.home() / ".pointdesk" / VERSION
     path = dest / "pointdesk.pyz"
-    spec = entry(path, apps, demo, foreground)
+    spec = entry(path, apps, demo, foreground, workspace, exclude)
     require(archive.name == "pointdesk.pyz" and archive.with_name(binary).is_file(),
             "Extract both the archive and native helper before installation.")
     dest.mkdir(parents=True, mode=0o700, exist_ok=True)

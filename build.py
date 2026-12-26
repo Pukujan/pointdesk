@@ -15,16 +15,19 @@ def main():
     parser.add_argument("--client", choices=["codex", "antigravity", "claude-code", "cursor", "claude-desktop"])
     parser.add_argument("--allow-app", action="append", default=[])
     parser.add_argument("--foreground", action="store_true")
+    parser.add_argument("--workspace", action="store_true")
+    parser.add_argument("--exclude-app", action="append", default=[])
+    parser.add_argument("--out", help="Output directory, defaults to dist")
     opts = parser.parse_args()
-    if (opts.client or opts.allow_app or opts.foreground) and not opts.install:
+    if (opts.client or opts.allow_app or opts.foreground or opts.workspace or opts.exclude_app) and not opts.install:
         parser.error("Client settings only apply with --install")
-    if (opts.allow_app or opts.foreground) and not opts.client:
+    if (opts.allow_app or opts.foreground or opts.workspace or opts.exclude_app) and not opts.client:
         parser.error("Input must be scoped to a client")
     if sys.version_info < (3, 9):
         parser.error("Use Python 3.9 or newer")
     root = Path(__file__).resolve().parent
     os.chdir(root)
-    dist = root / "dist"
+    dist = (root / (opts.out or "dist")).resolve()
     dist.mkdir(exist_ok=True)
     archive = dist / "pointdesk.pyz"
     with tempfile.TemporaryDirectory(dir=dist) as temp:
@@ -61,6 +64,10 @@ def main():
             cmd += ["--client", opts.client]
         if opts.foreground:
             cmd.append("--foreground")
+        if opts.workspace:
+            cmd.append("--workspace")
+        for app in opts.exclude_app:
+            cmd += ["--exclude-app", app]
         for app in opts.allow_app:
             cmd += ["--allow-app", app]
         subprocess.run(cmd, check=True)

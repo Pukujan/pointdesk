@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import CryptoKit
 import Foundation
 import CoreGraphics
 import ScreenCaptureKit
@@ -97,8 +98,19 @@ struct Frame {
 
 struct Request: Decodable {
     let op: String
-    let app, target, display, action, button, key, text: String?
-    let width, height, x, y, lines: Int?
+    let app, target, display, action, button, key, text, window, label: String?
+    let width, height, x, y, lines, count: Int?
+    let background: Bool?
+
+    func plainText() throws -> String {
+        guard let text = text, (1...512).contains(text.utf16.count),
+              !text.unicodeScalars.contains(where: {
+                  [.control, .surrogate, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+              }) else {
+            throw SnapshotError("Expected 1 to 512 plain UTF-16 units without control characters.")
+        }
+        return text
+    }
 }
 
 struct Display {
@@ -129,7 +141,7 @@ struct Display {
     }
 }
 
-// Never identify a window by its title. Titles can contain private document names.
+// Foreground snapshots carry geometry and Window Server IDs, never titles.
 struct Window {
     let pid: pid_t
     let number: CGWindowID
@@ -137,9 +149,10 @@ struct Window {
     let layer: Int
     var identifier: String { "\(pid):\(number):\(bounds)" }
 
-    static func visible() -> [Window] {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                              kCGNullWindowID) as? [JSON] ?? []
+    static func list(includeHidden: Bool = false) -> [Window] {
+        var options: CGWindowListOption = [.excludeDesktopElements]
+        if !includeHidden { options.insert(.optionOnScreenOnly) }
+        let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [JSON] ?? []
         return list.compactMap { info in
             guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
                   let number = info[kCGWindowNumber as String] as? CGWindowID,
@@ -195,13 +208,13 @@ extension Frame {
         config.scalesToFit = true
         config.capturesAudio = false
 
-        let front = Foreground(windows: Window.visible())
+        let front = Foreground(windows: Window.list())
         let sample = try Display.pointer()
         guard bounds.contains(sample) else {
             throw SnapshotError("Pointer changed displays. Request a new snapshot.")
         }
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        let current = Foreground(windows: Window.visible())
+        let current = Foreground(windows: Window.list())
         guard current.app == front.app, current.target == front.target,
               CGDisplayBounds(screen.id) == bounds else {
             throw SnapshotError("Window or display changed during capture. Request a new snapshot.")
@@ -214,7 +227,26 @@ extension Frame {
 }
 
 private let stale = SnapshotError("The foreground window or display changed. Request a fresh snapshot.")
-private let protected = SnapshotError("No usable foreground target. Protected fields, dialogs and system controls are unavailable.")
+private let protected = SnapshotError("Protected apps, fields, dialogs and system controls are unavailable.")
+
+private func ordinaryApp(_ identifier: String) -> Bool {
+    let id = identifier.lowercased()
+    let restricted: Set<String> = [
+        "unknown", "com.apple.systempreferences", "com.apple.securityagent", "com.apple.loginwindow",
+        "com.apple.authorizationhost", "com.apple.passwords", "com.apple.keychainaccess",
+        "com.apple.securityuiagent", "com.apple.coreauthui", "com.apple.installassistant",
+        "com.apple.systemsettings", "com.apple.authkitui", "com.apple.systempreferences.extensionkit",
+        "com.apple.installer", "com.apple.packageinstaller", "com.apple.softwareupdate",
+        "com.apple.tcc", "com.apple.usernotificationcenter", "com.apple.controlcenter",
+        "com.openai.sky.cuaservice", "com.apple.security.authorizationhost",
+    ]
+    return !restricted.contains(id) && !id.contains("installer") && !id.hasPrefix("com.apple.installassistant")
+}
+
+private let agentHosts: Set<String> = [
+    "com.openai.codex", "com.openai.chat", "com.openai.sky.dive", "com.google.antigravity",
+    "com.anthropic.claudefordesktop", "com.deepseek.dsh", "com.todesktop.230313mzl4w4u92"
+]
 
 // Input is limited to ordinary foreground application windows. Fail closed when
 // a target cannot be verified through both Window Server and Accessibility.
@@ -246,6 +278,35 @@ enum Input {
         return value as! AXUIElement
     }
 
+    static func label(_ element: AXUIElement) -> String? {
+        for key in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute] {
+            if let value = attribute(element, key) as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return nil
+    }
+
+    static func protectedControl(_ element: AXUIElement, role: String) -> Bool {
+        // Unknown subroles are common, but an AX communication error must not
+        // silently turn a secure field into a normal text field.
+        var raw: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &raw)
+        guard [.success, .attributeUnsupported, .noValue].contains(status),
+              raw as? String != kAXSecureTextFieldSubrole else { return true }
+        if [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) {
+            let title = label(element)?.lowercased() ?? ""
+            return ["password", "passcode", "recovery key", "one-time code"].contains { title.contains($0) }
+        }
+        if [kAXButtonRole, kAXRadioButtonRole, kAXCheckBoxRole].contains(role) {
+            let title = label(element)?.lowercased() ?? ""
+            return ["allow", "allow once", "always allow", "always allow this app", "allow this conversation",
+                    "allow for this session", "grant access", "open system settings", "authorize"].contains(title)
+        }
+        return false
+    }
+
     static func validate(_ element: AXUIElement, pid: pid_t, window: AXUIElement) throws {
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { throw protected }
@@ -254,7 +315,7 @@ enum Input {
             if CFEqual(current, window) { return }
             guard let role = attribute(current, kAXRoleAttribute) as? String,
                   role != kAXSheetRole, role != kAXWindowRole,
-                  attribute(current, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole else {
+                  !protectedControl(current, role: role) else {
                 throw protected
             }
             current = try self.element(current, kAXParentAttribute)
@@ -264,29 +325,45 @@ enum Input {
 
     // The AX and Window Server APIs do not expose a shared public window ID.
     // Also check the global frame to reject another focused window of the same app.
-    static func matches(_ element: AXUIElement, _ bounds: CGRect) -> Bool {
+    static func frame(_ element: AXUIElement) -> CGRect? {
         guard let xy = attribute(element, kAXPositionAttribute),
               let wh = attribute(element, kAXSizeAttribute),
               CFGetTypeID(xy) == AXValueGetTypeID(), CFGetTypeID(wh) == AXValueGetTypeID() else {
-            return false
+            return nil
         }
         var origin = CGPoint.zero
         var size = CGSize.zero
         guard AXValueGetValue(xy as! AXValue, .cgPoint, &origin),
-              AXValueGetValue(wh as! AXValue, .cgSize, &size) else { return false }
-        let frame = CGRect(origin: origin, size: size)
+              AXValueGetValue(wh as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
+    static func matches(_ frame: CGRect, _ bounds: CGRect) -> Bool {
         return bounds.insetBy(dx: -1, dy: -1).contains(frame)
             && frame.insetBy(dx: -1, dy: -1).contains(bounds)
+    }
+
+    static func ordinaryWindow(_ window: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(window, &pid) == .success else { return false }
+        if let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+           agentHosts.contains(app.lowercased()) {
+            let title = (attribute(window, kAXTitleAttribute) as? String ?? "").lowercased()
+            if ["settings", "preferences", "permissions"].contains(where: { title.contains($0) }) {
+                return false
+            }
+        }
+        guard attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
+              attribute(window, kAXModalAttribute) as? Bool != true,
+              let children = attribute(window, kAXChildrenAttribute) as? [AXUIElement] else { return false }
+        return !children.contains { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }
     }
 
     static func verifyAX(_ window: Window, point: CGPoint?, typing: Bool) throws -> AXUIElement {
         let app = AXUIElementCreateApplication(window.pid)
         let focusedWindow = try element(app, kAXFocusedWindowAttribute)
-        guard matches(focusedWindow, window.bounds),
-              attribute(focusedWindow, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-              attribute(focusedWindow, kAXModalAttribute) as? Bool != true,
-              let children = attribute(focusedWindow, kAXChildrenAttribute) as? [AXUIElement],
-              !children.contains(where: { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }) else {
+        guard let frame = frame(focusedWindow), matches(frame, window.bounds),
+              ordinaryWindow(focusedWindow) else {
             throw protected
         }
         let focused = try element(app, kAXFocusedUIElementAttribute)
@@ -312,15 +389,12 @@ enum Input {
         guard let width = request.width, let height = request.height,
               (1...1920).contains(width), (1...1920).contains(height) else { throw stale }
         let display = try Display(at: Display.pointer())
-        let windows = Window.visible()
+        let windows = Window.list()
         let front = Foreground(windows: windows)
         guard display.identifier(width: width, height: height) == request.display,
               front.app == request.app, front.target == request.target,
               let window = front.window, window.bounds.intersects(display.bounds) else { throw stale }
-        let restricted = ["com.apple.systempreferences", "com.apple.securityagent", "com.apple.loginwindow",
-                          "com.apple.authorizationhost", "com.apple.passwords", "com.apple.keychainaccess",
-                          "com.apple.securityuiagent", "com.apple.coreauthui", "unknown"]
-        guard !restricted.contains(front.app.lowercased()) else { throw protected }
+        guard ordinaryApp(front.app) else { throw protected }
         guard request.action == "click" || request.action == "scroll" else { return (window, nil) }
         guard let x = request.x, let y = request.y, (0..<width).contains(x), (0..<height).contains(y) else {
             throw SnapshotError("Coordinates are outside the image.")
@@ -334,10 +408,10 @@ enum Input {
         return (window, point)
     }
 
-    static func post(_ events: CGEvent?...) throws {
+    static func post(_ events: CGEvent?..., flags: CGEventFlags = []) throws {
         guard events.allSatisfy({ $0 != nil }) else { throw SnapshotError("Could not prepare events.") }
         for event in events.compactMap({ $0 }) {
-            event.flags = []
+            event.flags = flags
             event.post(tap: .cghidEventTap)
         }
     }
@@ -356,18 +430,26 @@ enum Input {
         try idle()
         switch request.action {
         case "click":
-            guard let point = point, request.button == "left" || request.button == "right" else {
-                throw SnapshotError("Invalid mouse button.")
+            let count = request.count ?? 1
+            guard let point = point, (1...2).contains(count),
+                  request.button == "left" || request.button == "right" else {
+                throw SnapshotError("Invalid mouse button or click count.")
             }
             let right = request.button == "right"
             let button: CGMouseButton = right ? .right : .left
-            let down = CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseDown : .leftMouseDown,
-                               mouseCursorPosition: point, mouseButton: button)
-            let up = CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseUp : .leftMouseUp,
-                             mouseCursorPosition: point, mouseButton: button)
-            down?.setIntegerValueField(.mouseEventClickState, value: 1)
-            up?.setIntegerValueField(.mouseEventClickState, value: 1)
-            try post(down, up)
+            for click in 1...count {
+                if click == 2 {
+                    _ = try resolve(request)
+                    try idle()
+                }
+                let down = CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseDown : .leftMouseDown,
+                                   mouseCursorPosition: point, mouseButton: button)
+                let up = CGEvent(mouseEventSource: nil, mouseType: right ? .rightMouseUp : .leftMouseUp,
+                                 mouseCursorPosition: point, mouseButton: button)
+                down?.setIntegerValueField(.mouseEventClickState, value: Int64(click))
+                up?.setIntegerValueField(.mouseEventClickState, value: Int64(click))
+                try post(down, up)
+            }
         case "scroll":
             guard let point = point, let lines = request.lines, (-20...20).contains(lines), lines != 0 else {
                 throw SnapshotError("Invalid scroll distance.")
@@ -376,20 +458,26 @@ enum Input {
                                 wheel1: -Int32(lines), wheel2: 0, wheel3: 0)
             event?.location = point
             try post(event)
-        case "key":
+        case "key", "shortcut":
             let keys = ["enter": kVK_Return, "escape": kVK_Escape, "tab": kVK_Tab,
                         "backspace": kVK_Delete, "up": kVK_UpArrow, "down": kVK_DownArrow,
                         "left": kVK_LeftArrow, "right": kVK_RightArrow]
-            guard let key = request.key, let code = keys[key] else { throw SnapshotError("Unsupported key.") }
-            try post(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true),
-                     CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false))
-        case "type":
-            guard let text = request.text, (1...512).contains(text.utf16.count),
-                  !text.unicodeScalars.contains(where: {
-                      [.control, .surrogate, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
-                  }) else {
-                throw SnapshotError("Expected 1 to 512 plain UTF-16 units without control characters.")
+            let shortcuts = ["copy": kVK_ANSI_C, "paste": kVK_ANSI_V, "cut": kVK_ANSI_X,
+                             "select_all": kVK_ANSI_A, "undo": kVK_ANSI_Z, "redo": kVK_ANSI_Z,
+                             "find": kVK_ANSI_F, "save": kVK_ANSI_S, "new_window": kVK_ANSI_N,
+                             "new_tab": kVK_ANSI_T, "close_tab": kVK_ANSI_W, "address_bar": kVK_ANSI_L,
+                             "reload": kVK_ANSI_R, "zoom_in": kVK_ANSI_Equal, "zoom_out": kVK_ANSI_Minus]
+            let shortcut = request.action == "shortcut"
+            guard let key = request.key, let code = (shortcut ? shortcuts : keys)[key] else {
+                throw SnapshotError("Unsupported key or shortcut.")
             }
+            var flags: CGEventFlags = shortcut ? [.maskCommand] : []
+            if key == "redo" { flags.insert(.maskShift) }
+            try post(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true),
+                     CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false),
+                     flags: flags)
+        case "type":
+            let text = try request.plainText()
             // Write the selection on the verified field, never the clipboard or global key stream.
             guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString,
                                                 text as CFString) == .success else {
@@ -417,6 +505,8 @@ enum Helper {
             return try await Frame.capture()
         case "act":
             return try Input.perform(request)
+        case "workspace":
+            return try await Workspace.perform(request)
         default:
             throw SnapshotError("Unknown operation.")
         }
@@ -443,5 +533,269 @@ enum Helper {
             output.append(10)
             FileHandle.standardOutput.write(output)
         }
+    }
+}
+
+// Background operations address application and window objects directly. An
+// unsupported AX action never falls back to moving the pointer or sending keys.
+@MainActor
+enum Workspace {
+    struct Entry {
+        let element: AXUIElement
+        let id: String
+        let title: String
+        let minimized: Bool
+    }
+
+    struct Control {
+        let element: AXUIElement
+        let label: String
+        let role: String
+    }
+
+    static let unavailable = SnapshotError("No unique matching app or window. Refresh the workspace list.")
+    static let refused = SnapshotError("The application did not confirm the request. Check its state before retrying.")
+
+    static func running() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && $0.activationPolicy == .regular && $0.bundleIdentifier != nil
+        }
+    }
+
+    // Search ordinary app directories only. Never interpret the requested ID
+    // as a path, URL, document name, command or launch argument.
+    static func installed() -> [String: [URL]] {
+        let files = FileManager.default
+        let roots = [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"),
+                     files.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+        var found: [String: [URL]] = [:]
+        for root in roots + roots.map({ $0.appendingPathComponent("Utilities") }) {
+            guard let urls = try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
+                                                            options: [.skipsHiddenFiles]) else { continue }
+            for url in urls.prefix(1024) where url.pathExtension.lowercased() == "app" {
+                guard url.resolvingSymlinksInPath().deletingLastPathComponent().path == root.resolvingSymlinksInPath().path,
+                      let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, ordinaryApp(id),
+                      let exe = bundle.executableURL, files.isExecutableFile(atPath: exe.path),
+                      bundle.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool != true,
+                      bundle.object(forInfoDictionaryKey: "LSUIElement") as? Bool != true else { continue }
+                found[id, default: []].append(url)
+            }
+        }
+        return found
+    }
+
+    static func inventory() -> JSON {
+        var apps: [String: JSON] = [:]
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        for process in running() {
+            guard let id = process.bundleIdentifier, ordinaryApp(id) else { continue }
+            apps[id] = ["app": id, "name": String((process.localizedName ?? id).prefix(200)),
+                        "front": process.processIdentifier == front || apps[id]?["front"] as? Bool == true,
+                        "running": true]
+        }
+        let installedApps = installed()
+        let keys = apps.keys.sorted() + installedApps.keys.sorted().filter {
+            apps[$0] == nil && installedApps[$0]?.count == 1
+        }
+        let list: [JSON] = keys.prefix(512).compactMap { id in
+            if let running = apps[id] { return running }
+            guard let url = installedApps[id]?.first else { return nil }
+            return ["app": id, "name": String(url.deletingPathExtension().lastPathComponent.prefix(200)),
+                    "front": false, "running": false]
+        }
+        return ["apps": list, "truncated": keys.count > list.count]
+    }
+
+    static func launch(_ id: String, background: Bool) async throws -> JSON {
+        guard let urls = installed()[id], urls.count == 1, let url = urls.first,
+              Bundle(url: url)?.bundleIdentifier == id else { throw unavailable }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = !background
+        config.promptsUserIfNeeded = false
+        config.addsToRecentItems = false
+        config.allowsRunningApplicationSubstitution = false
+        do {
+            let started = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            guard started.bundleIdentifier == id else { throw unavailable }
+            return ["ok": true, "requested_background": background]
+        } catch {
+            throw SnapshotError("macOS could not open this application without additional interaction.")
+        }
+    }
+
+    static func windows(_ app: NSRunningApplication) throws -> [Entry] {
+        let pid = app.processIdentifier
+        let root = AXUIElementCreateApplication(pid)
+        guard let items = Input.attribute(root, kAXWindowsAttribute) as? [AXUIElement],
+              items.count <= 128 else { throw unavailable }
+        let all = CGPreflightScreenCaptureAccess()
+            ? Window.list(includeHidden: true).filter { $0.pid == pid && $0.layer == 0 } : []
+        let launch = app.launchDate?.timeIntervalSince1970 ?? 0
+        return try items.compactMap { element in
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(element, &owner) == .success, owner == pid,
+                  Input.attribute(element, kAXModalAttribute) as? Bool != true else { throw protected }
+            let subrole = Input.attribute(element, kAXSubroleAttribute) as? String
+            if subrole == kAXDialogSubrole || subrole == kAXSystemDialogSubrole { throw protected }
+            guard subrole == kAXStandardWindowSubrole else { return nil }
+            let title = Input.attribute(element, kAXTitleAttribute) as? String ?? ""
+            let minimized = Input.attribute(element, kAXMinimizedAttribute) as? Bool ?? false
+            let bounds = Input.frame(element)
+            let matches = bounds.map { frame in all.filter { Input.matches(frame, $0.bounds) } } ?? []
+            // Window Server IDs survive title changes. AX-only windows have no
+            // public numeric ID, so invalidate their handles on title/geometry changes.
+            let identity: String
+            if matches.count == 1, let match = matches.first {
+                identity = "cg:\(match.number)"
+            } else {
+                let identifier = Input.attribute(element, kAXIdentifierAttribute) as? String ?? ""
+                identity = "ax:\(identifier):\(String(describing: bounds)):\(title)"
+            }
+            let digest = SHA256.hash(data: Data("\(pid):\(launch):\(identity)".utf8))
+            let id = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+            return Entry(element: element, id: id, title: String(title.prefix(512)), minimized: minimized)
+        }
+    }
+
+    static func select(_ windows: [Entry], id: String?) throws -> Entry {
+        let candidates = windows.filter { id == nil || $0.id == id }
+        guard candidates.count == 1, let choice = candidates.first else { throw unavailable }
+        guard Input.ordinaryWindow(choice.element) else { throw protected }
+        return choice
+    }
+
+    static func control(_ element: AXUIElement, role: String) -> Control? {
+        let kind: String
+        switch role {
+        case kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole:
+            var actions: CFArray?
+            guard AXUIElementCopyActionNames(element, &actions) == .success,
+                  (actions as? [String])?.contains(kAXPressAction) == true else { return nil }
+            kind = "button"
+        case kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole:
+            var writable = DarwinBoolean(false)
+            guard AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success,
+                  writable.boolValue else { return nil }
+            kind = "field"
+        default: return nil
+        }
+        guard Input.attribute(element, kAXEnabledAttribute) as? Bool != false,
+              !Input.protectedControl(element, role: role),
+              let label = Input.label(element), label.count <= 200,
+              label.rangeOfCharacter(from: .newlines) == nil else { return nil }
+        return Control(element: element, label: label, role: kind)
+    }
+
+    static func controls(_ window: Entry, pid: pid_t) -> ([Control], Bool) {
+        var queue = [window.element], next = 0
+        var results: [Control] = []
+        // Bound AX traversal. If incomplete, never guess whether a label is unique.
+        while next < queue.count {
+            let item = queue[next]
+            next += 1
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(item, &owner) == .success, owner == pid,
+                  let role = Input.attribute(item, kAXRoleAttribute) as? String,
+                  role != kAXSheetRole, role != kAXMenuRole,
+                  role != kAXWindowRole || CFEqual(item, window.element) else { continue }
+            let subrole = Input.attribute(item, kAXSubroleAttribute) as? String
+            guard subrole != kAXSecureTextFieldSubrole, subrole != kAXCloseButtonSubrole,
+                  subrole != kAXMinimizeButtonSubrole, subrole != kAXZoomButtonSubrole else { continue }
+            if let candidate = control(item, role: role) {
+                if results.count >= 128 { return (results, true) }
+                results.append(candidate)
+                continue
+            }
+            guard let children = Input.attribute(item, kAXChildrenAttribute) as? [AXUIElement] else { continue }
+            if children.count > 1024 - queue.count { return (results, true) }
+            queue.append(contentsOf: children)
+        }
+        return (results, false)
+    }
+
+    static func interact(_ request: Request, app: NSRunningApplication, window: Entry) throws -> JSON {
+        let (items, partial) = controls(window, pid: app.processIdentifier)
+        if request.action == "controls" {
+            return ["controls": items.map { ["label": $0.label, "role": $0.role] }, "truncated": partial]
+        }
+        let role = request.action == "press" ? "button" : "field"
+        let matching = items.filter { $0.label == request.label && $0.role == role }
+        guard !partial, matching.count == 1, let control = matching.first else {
+            throw SnapshotError("No unique, enabled control with this exact label in a complete window listing.")
+        }
+        let current = try select(windows(app), id: window.id)
+        guard CFEqual(window.element, current.element), !app.isTerminated,
+              let currentRole = Input.attribute(control.element, kAXRoleAttribute) as? String,
+              let selected = self.control(control.element, role: currentRole),
+              selected.label == control.label, selected.role == role else { throw unavailable }
+        try Input.validate(control.element, pid: app.processIdentifier, window: current.element)
+        try Input.idle()
+        if request.action == "press" {
+            guard AXUIElementPerformAction(control.element, kAXPressAction as CFString) == .success else {
+                throw refused
+            }
+        } else {
+            let text = try request.plainText()
+            guard AXUIElementSetAttributeValue(control.element, kAXValueAttribute as CFString,
+                                               text as CFString) == .success else { throw refused }
+        }
+        return ["ok": true]
+    }
+
+    static func perform(_ request: Request) async throws -> JSON {
+        if request.action == "list" { return inventory() }
+        guard let id = request.app, id.contains("."), id.utf8.count <= 191, ordinaryApp(id),
+              id.rangeOfCharacter(from: CharacterSet(charactersIn: ":/\\").union(.controlCharacters)) == nil
+        else { throw protected }
+        let candidates = running().filter { $0.bundleIdentifier == id }
+        if request.action == "launch", candidates.isEmpty {
+            try Input.idle()
+            return try await launch(id, background: request.background ?? true)
+        }
+        guard candidates.count == 1, let app = candidates.first, !app.isTerminated else { throw unavailable }
+        if request.action == "launch", request.background != false {
+            return ["ok": true, "already_running": true]
+        }
+        guard AXIsProcessTrusted() else { throw SnapshotError("Accessibility permission is unavailable.") }
+        let entries = try windows(app)
+        if request.action == "windows" {
+            return ["windows": entries.map { ["id": $0.id, "title": $0.title, "minimized": $0.minimized] as JSON }]
+        }
+        try Input.idle()
+        guard !app.isTerminated else { throw unavailable }
+        switch request.action {
+        case "quit":
+            guard id != "com.apple.finder", entries.allSatisfy({ Input.ordinaryWindow($0.element) }) else {
+                throw protected
+            }
+            guard app.terminate() else { throw refused }
+        case "launch", "activate":
+            if let window = request.window {
+                let entry = try select(entries, id: window)
+                if entry.minimized {
+                    guard AXUIElementSetAttributeValue(entry.element, kAXMinimizedAttribute as CFString,
+                                                       kCFBooleanFalse) == .success else { throw refused }
+                }
+                guard AXUIElementPerformAction(entry.element, kAXRaiseAction as CFString) == .success else {
+                    throw refused
+                }
+            }
+            guard app.activate(options: []) else { throw refused }
+        case "minimize", "restore":
+            let entry = try select(entries, id: request.window)
+            guard AXUIElementSetAttributeValue(entry.element, kAXMinimizedAttribute as CFString,
+                                               request.action == "minimize" ? kCFBooleanTrue : kCFBooleanFalse) == .success
+            else { throw refused }
+        case "close":
+            let entry = try select(entries, id: request.window)
+            let button = try Input.element(entry.element, kAXCloseButtonAttribute)
+            try Input.validate(button, pid: app.processIdentifier, window: entry.element)
+            guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { throw refused }
+        case "controls", "press", "set_text":
+            return try interact(request, app: app, window: select(entries, id: request.window))
+        default:
+            throw SnapshotError("Unsupported workspace action.")
+        }
+        return ["ok": true, "requested": true]
     }
 }
