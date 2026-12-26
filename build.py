@@ -2,11 +2,67 @@
 import argparse
 from pathlib import Path
 import platform
+import plistlib
 import subprocess
 import sys
 import os
 import tempfile
 import zipapp
+
+
+def universal(work, output, sources):
+    slices = []
+    for arch in ("arm64", "x86_64"):
+        part = work / (output.name + "-" + arch)
+        subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-swift-version", "5",
+                        "-target", arch + "-apple-macosx14.0", "-O", *sources,
+                        "-o", str(part)], check=True)
+        slices.append(part)
+    subprocess.run(["xcrun", "lipo", "-create", *slices, "-output", output], check=True)
+
+
+def build_mac(work):
+    helper = work / "pointdesk-native"
+    universal(work, helper, ["native/Mac.swift"])
+    subprocess.run(["codesign", "--force", "--sign", "-", "--identifier",
+                    "local.pointdesk.native", helper], check=True)
+
+    app = work / "PointDesk.app"
+    contents = app / "Contents"
+    executable = contents / "MacOS/PointDesk"
+    resources = contents / "Resources"
+    executable.parent.mkdir(parents=True)
+    resources.mkdir()
+    info = dict(CFBundleIdentifier="local.pointdesk.controls", CFBundleName="PointDesk",
+                CFBundleExecutable="PointDesk", CFBundlePackageType="APPL",
+                CFBundleVersion="0.3.0", CFBundleShortVersionString="0.3.0",
+                CFBundleIconFile="PointDesk.icns", LSMinimumSystemVersion="14.0",
+                NSHighResolutionCapable=True)
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    universal(work, executable, sorted(Path("native/menu").glob("*.swift")))
+    iconset = work / "PointDesk.iconset"
+    iconset.mkdir()
+    subprocess.run([executable, "--iconset", iconset], check=True, timeout=30)
+    subprocess.run(["xcrun", "iconutil", "-c", "icns", "-o",
+                    resources / info["CFBundleIconFile"], iconset], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
+    return helper, app
+
+
+def build_windows(work):
+    framework = Path(os.environ["WINDIR"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
+    compiler = framework / "csc.exe"
+    shared = ["System.Drawing", "System.Windows.Forms", "System.Web.Extensions"]
+    helper = work / "pointdesk-native.exe"
+    app = work / "PointDesk.exe"
+    for target, source, output, refs in [
+        ("exe", "Windows.cs", helper, shared + ["UIAutomationClient", "UIAutomationTypes", "WindowsBase"]),
+        ("winexe", "Tray.cs", app, shared),
+    ]:
+        subprocess.run([compiler, "/nologo", "/target:" + target, "/platform:x64", "/optimize+",
+                        "/lib:" + str(framework / "WPF"), *["/r:" + r + ".dll" for r in refs],
+                        "/out:" + str(output), Path("native") / source], check=True)
+    return helper, app
 
 
 def main():
@@ -28,36 +84,33 @@ def main():
     root = Path(__file__).resolve().parent
     os.chdir(root)
     dist = (root / (opts.out or "dist")).resolve()
-    dist.mkdir(exist_ok=True)
+    dist.mkdir(parents=True, exist_ok=True)
     archive = dist / "pointdesk.pyz"
     with tempfile.TemporaryDirectory(dir=dist) as temp:
         work = Path(temp)
         if sys.platform == "darwin":
-            binary = "pointdesk-native"
-            slices = [work / arch for arch in ("arm64", "x86_64")]
-            for output in slices:
-                subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-swift-version", "5",
-                                "-target", output.name + "-apple-macosx14.0", "-O", "native/Mac.swift",
-                                "-o", str(output)], check=True)
-            subprocess.run(["xcrun", "lipo", "-create", *map(str, slices), "-output", str(work / binary)], check=True)
-            subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", "local.pointdesk.native",
-                            str(work / binary)], check=True)
+            helper, app = build_mac(work)
         elif sys.platform == "win32" and platform.machine().upper() in ("AMD64", "X86_64"):
-            binary = "pointdesk-native.exe"
-            framework = Path(os.environ["WINDIR"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
-            compiler = framework / "csc.exe"
-            refs = ["System.Drawing", "System.Windows.Forms", "System.Web.Extensions",
-                    "UIAutomationClient", "UIAutomationTypes", "WindowsBase"]
-            subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64", "/optimize+",
-                            "/lib:" + str(framework / "WPF"), *["/r:" + r + ".dll" for r in refs],
-                            "/out:" + str(work / binary), str(root / "native" / "Windows.cs")], check=True)
+            helper, app = build_windows(work)
         else:
             parser.error("Build on macOS 14+ or Windows x64")
         zipapp.create_archive(root / "pointdesk", work / archive.name,
                               filter=lambda p: p.suffix == ".py", compressed=True)
-        (work / binary).replace(dist / binary)
+        # macOS cannot rename over a nonempty bundle. Keep the previous one until
+        # its complete, signed replacement is ready on the same volume.
+        destination = dist / app.name
+        previous = work / "previous.app"
+        if app.is_dir() and destination.is_dir():
+            destination.replace(previous)
+        try:
+            app.replace(destination)
+        except OSError:
+            if previous.exists():
+                previous.replace(destination)
+            raise
+        helper.replace(dist / helper.name)
         (work / archive.name).replace(archive)
-    print("Built", archive, flush=True)
+    print("Built", archive, "and", destination, flush=True)
     if opts.install:
         cmd = [sys.executable, "-I", str(archive), "install"]
         if opts.client:

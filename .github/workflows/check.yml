@@ -28,8 +28,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Compile the platform helper
+      - name: Compile the platform helper and desktop companion
         run: python -I build.py
+      - name: Check the universal app and test offscreen controls
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --strict dist/PointDesk.app
+          xcrun lipo dist/PointDesk.app/Contents/MacOS/PointDesk -verify_arch arm64 x86_64
+          xcrun lipo dist/pointdesk-native -verify_arch arm64 x86_64
+          xcrun swiftc -parse-as-library -swift-version 5 native/menu/Marker.swift tests/mac_marker.swift -o "$RUNNER_TEMP/marker"
+          "$RUNNER_TEMP/marker"
+          xcrun swiftc -parse-as-library -swift-version 5 native/menu/Access.swift tests/mac_access.swift -o "$RUNNER_TEMP/access"
+          "$RUNNER_TEMP/access"
+          xcrun swiftc -parse-as-library -swift-version 5 native/menu/Access.swift native/menu/Pill.swift tests/mac_pill.swift -o "$RUNNER_TEMP/pill"
+          "$RUNNER_TEMP/pill"
+      - name: Test Windows desktop companion
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $test = Start-Process -FilePath .\dist\PointDesk.exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw "PointDesk self-test failed with exit code $($test.ExitCode)" }
       - name: Run synthetic desktop and protocol tests
         run: python -B -m unittest discover -s tests -v
       - name: Package the tested build

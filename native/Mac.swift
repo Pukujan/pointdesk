@@ -160,6 +160,13 @@ struct Window {
                   let raw = info[kCGWindowBounds as String] as? JSON,
                   let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
                   !bounds.isEmpty else { return nil }
+            // Only our own non-interactive ink passes clicks to the window below.
+            // The pen's active canvas and floating controls still intercept clicks.
+            if layer == NSWindow.Level.mainMenu.rawValue - 1,
+               info[kCGWindowName as String] as? String == "PointDesk Fading Ink",
+               NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "local.pointdesk.controls" {
+                return nil
+            }
             return Window(pid: pid, number: number, bounds: bounds, layer: layer)
         }
     }
@@ -482,6 +489,16 @@ enum Input {
 enum Helper {
     @MainActor
     static func execute(_ request: Request) async throws -> JSON {
+        // Older MCP processes may still invoke the updated helper on disk.
+        if request.op != "test" {
+            let off = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pointdesk/disabled")
+            if FileManager.default.fileExists(atPath: off.path) {
+                if request.op == "status" {
+                    return ["app": NSNull(), "capture": false, "control": false, "disabled": true]
+                }
+                throw SnapshotError("PointDesk is stopped. Use Start to enable agent access.")
+            }
+        }
         switch request.op {
         case "test":
             return try Frame.fixture().result(app: "pointdesk.test", target: "synthetic", display: "synthetic")

@@ -11,7 +11,7 @@ import sys
 import time
 import unicodedata
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 SHORTCUTS = ("copy", "paste", "cut", "select_all", "undo", "redo", "find", "save",
              "new_window", "new_tab", "close_tab", "address_bar", "reload", "zoom_in", "zoom_out")
 TTL = 20
@@ -74,11 +74,12 @@ def frame_info(frame):
 
 
 class Gate:
-    """Lock one byte across processes. The only persistent state is a short-lived opaque lease."""
+    """Coordinate input leases, the input-only pause and the master off switch."""
     def __init__(self, directory):
         self.root = Path(directory)
         self.path = self.root / "input.lock"
         self.paused = self.root / "paused"
+        self.disabled = self.root / "disabled"
 
     @contextlib.contextmanager
     def locked(self):
@@ -129,6 +130,9 @@ class Gate:
 
     def check(self):
         require(not self.paused.exists(), "PointDesk input was paused locally.")
+
+    def check_enabled(self):
+        require(not self.disabled.exists(), "PointDesk is turned off locally.")
 
 
 def single_line(value, limit=512):
@@ -186,6 +190,23 @@ class Desktop:
         self.gate = Gate(root if root is not None else Path.home() / ".pointdesk")
         self.invoke = invoke
         self.pending = None
+        self.session = None
+
+    @property
+    def mode(self):
+        if self.workspace:
+            return "workspace"
+        if self.foreground:
+            return "foreground"
+        return "selected" if self.allowed else "view"
+
+    def live(self, kind, request):
+        self.gate.check_enabled()
+        with (self.session.record(kind) if self.session else contextlib.nullcontext()):
+            result = self.invoke(request)
+        if kind != "control":
+            self.gate.check_enabled()  # Discard an in-flight read if switched off.
+        return result
 
     @property
     def has_input(self):
@@ -204,11 +225,17 @@ class Desktop:
         require(not wants or (mode == "current" and self.has_input),
                 "Only an input-enabled current snapshot can reserve the desktop.")
         if mode == "status":
-            data = {"app": "pointdesk.test", "capture": False, "control": False} if self.demo \
-                else self.invoke({"op": "status"})
+            disabled = self.gate.disabled.exists()
+            data = {"app": "pointdesk.test" if self.demo else None, "capture": False, "control": False}
+            if not self.demo and not disabled:
+                current = self.invoke({"op": "status"})
+                disabled = self.gate.disabled.exists()
+                if not disabled:
+                    data = current
             info = {key: data.get(key) for key in ("app", "capture", "control")}
             info.update({key: data[key] for key in ("accessibility", "post_events") if key in data})
-            info.update(demo=self.demo, input_configured=self.foreground or bool(self.allowed),
+            info.update(demo=self.demo, disabled=disabled,
+                        input_configured=self.foreground or bool(self.allowed),
                         foreground_mode=self.foreground, workspace_mode=self.workspace and not self.demo,
                         paused=self.gate.paused.exists(), app_allowed=self.allows(info["app"]))
             return [encode_text(info)]
@@ -216,15 +243,15 @@ class Desktop:
         if self.pending:
             self.release()
         synthetic = self.demo or mode == "test"
-        op = "test" if synthetic else "capture"
         with (self.gate.locked() if wants else contextlib.nullcontext()) as handle:
             if wants:
                 self.gate.check()
                 require(self.gate.read(handle) is None, "Another agent reserved input. No action taken.")
-            frame = self.invoke({"op": op})
+            frame = self.invoke({"op": "test"}) if synthetic else self.live("capture", {"op": "capture"})
             context = frame_info(frame)
             info = {key: context[key] for key in ("app", "width", "height", "x", "y")}
-            info.update(synthetic=synthetic, origin="top left", pointer="cyan ring")
+            info.update(synthetic=synthetic, disabled=self.gate.disabled.exists(),
+                        origin="top left", pointer="cyan ring")
             if wants:
                 require(self.demo or self.allows(context["app"]),
                         "The foreground app has not been enabled for input.")
@@ -250,7 +277,7 @@ class Desktop:
             if self.demo:
                 return [encode_text({"simulated": True, "action": request["action"], "input_sent": False})]
             require(self.allows(frame["app"]), "This app is not enabled for input.")
-            result = self.invoke(request)
+            result = self.live("control", request)
             require(result.get("ok") is True, "Could not confirm input. Do not repeat automatically.")
             return [encode_text({"input_sent": True, "action": request["action"],
                                  "note": "Effect not verified. Check the result before further actions."})]

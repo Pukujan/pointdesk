@@ -170,6 +170,26 @@ internal static class WindowsBridge
         return w;
     }
 
+    private static void CaptureDesktop(Graphics graphics, Rectangle area)
+    {
+        // Include visible layered windows such as PointDesk ink. Use GDI directly
+        // because Framework Graphics.CopyFromScreen rejects some combined flags.
+        const uint sourceCopy = 0x00CC0020, captureBlt = 0x40000000;
+        IntPtr screen = GetDC(IntPtr.Zero);
+        Require(screen != IntPtr.Zero, "Cannot open the interactive display.");
+        try
+        {
+            IntPtr image = graphics.GetHdc();
+            try
+            {
+                Require(BitBlt(image, 0, 0, area.Width, area.Height, screen,
+                               area.Left, area.Top, sourceCopy | captureBlt), "Display capture failed.");
+            }
+            finally { graphics.ReleaseHdc(image); }
+        }
+        finally { ReleaseDC(IntPtr.Zero, screen); }
+    }
+
     private static object Capture(Display view)
     {
         var window = Foreground();
@@ -177,7 +197,7 @@ internal static class WindowsBridge
         using (var jpeg = new Bitmap(view.Width, view.Height, PixelFormat.Format24bppRgb))
         {
             using (var graphics = Graphics.FromImage(pixels))
-                graphics.CopyFromScreen(view.Bounds.Location, Point.Empty, view.Bounds.Size);
+                CaptureDesktop(graphics, view.Bounds);
             using (var graphics = Graphics.FromImage(jpeg))
             {
                 graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -269,6 +289,8 @@ internal static class WindowsBridge
                 String.Equals(w.App, Field(request, "app"), StringComparison.OrdinalIgnoreCase),
                 "Active window or focus changed. Request another frame.");
         Require(!AuthenticationHosts.Contains(w.App), "This is a Windows authentication surface.");
+        // Ink windows are disabled and click-through at their source. Never skip
+        // an overlapping application or the active drawing surface here.
         if (point.HasValue)
             Require(GetAncestor(WindowFromPoint(point.Value), 2) == w.Handle, "Point outside the active window.");
         else
@@ -754,6 +776,11 @@ internal static class WindowsBridge
     }
 
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr device);
+    [DllImport("gdi32.dll")]
+    static extern bool BitBlt(IntPtr dest, int x, int y, int width, int height,
+                              IntPtr source, int sourceX, int sourceY, uint operation);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);

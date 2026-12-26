@@ -8,6 +8,18 @@ PointDesk is a local **MCP server over stdio** for macOS and Windows. It starts 
 
 ![A synthetic frame with a cyan ring over one of six colored shapes](https://raw.githubusercontent.com/Pukujan/pointdesk/main/docs/example.jpg)
 
+## Floating controls and disappearing ink
+
+Open **PointDesk.app** on Mac or **PointDesk.exe** on Windows. These optional controls come with the release. The Mac app can live in Applications. The server installer only copies the Python archive and native helper. Connect a client using the instructions below. Each client starts its own server.
+
+- **Start** allows PointDesk requests. **Stop** blocks new captures, app inspection and input across version 0.3 clients on this account. It also clears the next action reservation. An action that was already sent may finish. Stopping survives relaunch. An older connection needs to reload the new runtime before it supports all controls.
+- **Ready** means access is enabled and no current client is reporting a connection. Open the menu to see connected clients and modes. The Mac panel shows a count and briefly lights up for a snapshot, inspection or control request, including attempts an application declines.
+- **Draw** by pressing the pencil or Control–Option–D on Mac, or Pen or Ctrl+Alt+D on Windows. Drag anywhere on a display. Press Escape, right-click, or toggle the pen to finish and use the app underneath. Choose **10, 15 or 20 seconds** from the Mac ellipsis or the Windows tray menu. Each part of the stroke fades on its own timer. Clear Marks removes all ink immediately.
+- Say “Look at what I circled” before the mark fades. Keep your pointer on that display. Drawing alone never sends an image. The agent needs to request a snapshot while the mark is visible. The pen also works with access stopped.
+- Drag the left side to move the controls. **×** hides them. Click the Dock icon or the Windows tray icon to restore them. **Quit** from the PointDesk menu stops access and exits. Normal server operation does not require the control panel to be running.
+
+The Mac controls register just the drawing shortcut and Escape during drawing. If another app already owns a shortcut, use the pencil and right-click. The companion uses local connection records under `~/.pointdesk/sessions/`. They contain a process ID, client name, connection mode, activity and timestamps. The server removes them at disconnect. Crashed processes may leave an inactive record. Marks stay in memory and can appear in screenshots taken while visible.
+
 ## Start with a safe test
 
 Download the [Mac or Windows build](https://github.com/Pukujan/pointdesk/releases/latest) and extract both files into the same folder, or build from source below. Use Python 3.9 or newer. There is no pip install. The Mac build is ad hoc signed, without Apple notarization. Windows builds are unsigned. If your device blocks downloaded binaries, use the source build or your organization's approved software process.
@@ -59,7 +71,7 @@ Use `--workspace` to opt into these tools. The `--foreground` and per-app modes 
 
 ### App scope
 
-PointDesk 0.2.1 includes personal browser windows and system settings apps. Signed-in windows are part of the same desktop. An app name containing “installer” or a window title mentioning “settings” no longer prevents control. Normal Mac activation and quit requests work even without an accessible window. Use `--exclude-app` if you want to omit a specific application from control.
+PointDesk includes personal browser windows and system settings apps. Signed-in windows are part of the same desktop. An app name containing “installer” or a window title mentioning “settings” no longer prevents control. Normal Mac activation and quit requests work even without an accessible window. Use `--exclude-app` if you want to omit a specific application from control.
 
 PointDesk still checks window ownership and respects secure input and system authentication. Input to password fields and security prompts is unsupported. A sign-in field elsewhere on the page does not prevent a click on another control. Background commands depend on the app exposing the requested control.
 
@@ -78,7 +90,7 @@ Background actions require a unique accessible target. They never fall back to a
 2. Within 20 seconds call `desktop_action` with that `frame_id` and an `action`. For `click` or `scroll`, omit both coordinates to target the ring or supply both `x` and `y` in image pixels from the top left. Buttons are left and right. Supply `count: 2` for a double-click. Scroll uses 1–20 lines, positive down. Type supports single-line Unicode up to 512 UTF-16 units. Keys are enter, escape, tab, backspace and the four arrows. Use `action: shortcut` and a `key` of `copy`, `paste`, `cut`, `select_all`, `undo`, `redo`, `find`, `save`, `new_window`, `new_tab`, `close_tab`, `address_bar`, `reload`, `zoom_in` or `zoom_out`. These are fixed Command or Control chords. Their effect depends on the app and keyboard layout.
 3. Confirm the effect before doing more. The server checks foreground identity and geometry, not page contents. A web page can change in the same window. Native controls use OS accessibility information, so unsupported fields may refuse input and custom password widgets may not be detected. Mac text insertion requires a writable Accessibility selection. Windows input can move your physical pointer.
 
-Only one PointDesk agent per OS user can reserve an action at a time. Closing the client normally releases the reservation. An abandoned reservation expires. The lock does not coordinate with other software. To stop new live input across PointDesk clients, run `python3 -I pointdesk.pyz pause`. Use `resume` to re-enable configured clients. This does not interrupt an event already dispatched. To stop viewing too, disable or remove the server in each client's MCP settings and close the connections.
+Only one PointDesk agent per OS user can reserve an action at a time. Closing the client normally releases the reservation. An abandoned reservation expires. The lock does not coordinate with other software. To stop new live input across PointDesk clients, run `python3 -I pointdesk.pyz pause`. Use `resume` to re-enable configured clients. This does not interrupt an event already dispatched. To stop viewing too, click Stop in the companion. Start restores access without changing the separate input pause.
 
 No listening port, screen history, microphone or continuous watching. Shortcuts such as Copy and Paste use the system clipboard in the target app. PointDesk does not return clipboard contents. Screenshots include all visible windows on the sampled display. Images and arguments go to the requesting client, which can retain or send them to its model. The local lock stores only a short-lived opaque reservation and timing data.
 

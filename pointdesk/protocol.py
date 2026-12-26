@@ -1,5 +1,6 @@
 """Small stdio MCP endpoint. One client per process, no global screen buffer."""
 import json
+from activity import Session
 import workspace
 from bridge import DeskError, KEYS, SHORTCUTS, VERSION, encode_text, require
 
@@ -93,6 +94,9 @@ class Server:
             return fail(-32602, "Invalid parameters")
         if method == "initialize":
             version = values.get("protocolVersion")
+            if not self.initialized and not self.desktop.demo:
+                self.desktop.session = Session(self.desktop.gate.root, values.get("clientInfo"),
+                                               self.desktop.mode)
             result = {"protocolVersion": version if version in REVISIONS else REVISIONS[-1],
                       "capabilities": {"tools": {"listChanged": False}},
                       "serverInfo": {"name": "pointdesk", "version": VERSION}}
@@ -147,6 +151,9 @@ def serve(desktop, source, sink):
                 sink.write(json.dumps(response, separators=(",", ":")).encode("ascii") + b"\n")
                 sink.flush()
     finally:
+        if desktop.session is not None:
+            desktop.session.close()
+            desktop.session = None
         try:
             desktop.release()
         except (OSError, DeskError):

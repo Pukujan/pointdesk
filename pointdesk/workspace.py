@@ -54,7 +54,7 @@ def simulated(request):
 
 def inspect(desk, args):
     request = plan(desk, args, change=False)
-    result = simulated(request) if desk.demo else desk.invoke(request)
+    result = simulated(request) if desk.demo else desk.live("inspect", request)
     if request["action"] == "list":
         query = args.get("query", "").casefold().strip()
         rows = [app for app in result["apps"]
@@ -75,6 +75,6 @@ def perform(desk, args):
     with desk.gate.locked() as handle:
         desk.gate.check()
         require(desk.gate.read(handle) is None, "Another agent reserved an action. No input sent.")
-        result = simulated(request) if desk.demo else desk.invoke(request)
+        result = simulated(request) if desk.demo else desk.live("control", request)
         require(result.get("ok") is True, "Result uncertain. Check the app before doing anything else.")
         return [encode_text(result)]
