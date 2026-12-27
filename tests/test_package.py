@@ -18,6 +18,7 @@ class Packaging(TestCase):
         self.dist = self.root / "dist"
         self.dist.mkdir()
         (self.root / "README.md").write_bytes(b"README")
+        (self.root / "LICENSE").write_bytes(b"Apache License")
         for name in ("pointdesk.pyz", "pointdesk-native", "pointdesk-native.exe", "PointDesk.exe", "scratch"):
             (self.dist / name).write_bytes(name.encode())
         self.app_files = ["Info.plist", "MacOS/PointDesk", "Resources/PointDesk.icns",
@@ -34,7 +35,8 @@ class Packaging(TestCase):
         self.assertEqual(archive.name, "pointdesk-macos-universal.zip")
         with zipfile.ZipFile(archive) as bundle:
             prefix = "pointdesk/PointDesk.app/Contents/"
-            expected = {"pointdesk/pointdesk.pyz", "pointdesk/pointdesk-native", "pointdesk/README.md"}
+            self.assertEqual(bundle.read("pointdesk/LICENSE"), b"Apache License")
+            expected = {"pointdesk/LICENSE", "pointdesk/pointdesk.pyz", "pointdesk/pointdesk-native", "pointdesk/README.md"}
             self.assertEqual(set(bundle.namelist()), expected | {prefix + name for name in self.app_files})
             for name in self.app_files:
                 self.assertEqual(bundle.read(prefix + name), name.encode())
@@ -46,7 +48,9 @@ class Packaging(TestCase):
         archive = package(self.root, self.dist, windows=True)
         self.assertEqual(archive.name, "pointdesk-windows-x64.zip")
         with zipfile.ZipFile(archive) as bundle:
+            self.assertEqual(bundle.read("pointdesk/LICENSE"), b"Apache License")
             self.assertEqual(set(bundle.namelist()), {
+                "pointdesk/LICENSE",
                 "pointdesk/pointdesk.pyz", "pointdesk/pointdesk-native.exe",
                 "pointdesk/PointDesk.exe", "pointdesk/README.md",
             })

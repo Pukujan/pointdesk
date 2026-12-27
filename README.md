@@ -6,6 +6,8 @@ Point at a button and ask your coding agent what it does. PointDesk returns one 
 
 PointDesk is a local **MCP server over stdio** for macOS and Windows. It starts in view-only mode. You can enable foreground input, or add app and window control with workspace mode. Workspace mode lets you open apps, switch windows, and work with named buttons and fields without moving the pointer. Voice depends on the host forwarding speech to a tool-capable agent and supporting image responses.
 
+Created by [Pujan Bajracharya](https://github.com/Pukujan). If PointDesk helps your project, a [link back](https://github.com/Pukujan/pointdesk) is appreciated.
+
 ![A synthetic frame with a cyan ring over one of six colored shapes](https://raw.githubusercontent.com/Pukujan/pointdesk/main/docs/example.jpg)
 
 ## Floating controls and disappearing ink
@@ -107,3 +109,11 @@ python3 -I dist/pointdesk.pyz config --demo
 For a one-command source install, use `python3 -I build.py --install --client codex` with your preferred mode. On Mac, `python3 -B tests/codex_offline.py` runs an optional isolated Codex test with networking disabled. CI compiles both platforms and tests synthetic frames and simulated input. CI never sends a live click.
 
 For an optional real background test on an unlocked Mac with Accessibility already granted, use `python3 -B tests/mac_background.py`. A small temporary test app may briefly appear in the Dock. The test operates only on its own uniquely identified window, checks the field and button result, requests a normal quit, and reports if focus changes. No screenshots or global key events are involved.
+
+## Credit and license
+
+If you’d like to give credit, here’s a line you can use in your README or credits.
+
+> Built with [PointDesk](https://github.com/Pukujan/pointdesk) by [Pujan Bajracharya](https://github.com/Pukujan).
+
+PointDesk is licensed under the [Apache License, Version 2.0](LICENSE). Separately downloaded models and third-party dependencies retain their own licenses.

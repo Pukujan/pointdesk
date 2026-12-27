@@ -1,4 +1,4 @@
-"""Package the runtime, the optional desktop companion and the README."""
+"""Package the runtime, the optional desktop companion, README and license."""
 import os
 from pathlib import Path
 import zipfile
@@ -19,7 +19,8 @@ def package(root, dist, windows):
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         for item in files:
             bundle.write(item, "pointdesk/" + item.relative_to(dist).as_posix())
-        bundle.write(root / "README.md", "pointdesk/README.md")
+        for doc in ("README.md", "LICENSE"):
+            bundle.write(root / doc, "pointdesk/" + doc)
     return archive
 
 

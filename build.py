@@ -8,6 +8,7 @@ import sys
 import os
 import tempfile
 import zipapp
+import zipfile
 
 
 def universal(work, output, sources):
@@ -33,6 +34,7 @@ def build_mac(work):
     resources = contents / "Resources"
     executable.parent.mkdir(parents=True)
     resources.mkdir()
+    (resources / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
     info = dict(CFBundleIdentifier="local.pointdesk.controls", CFBundleName="PointDesk",
                 CFBundleExecutable="PointDesk", CFBundlePackageType="APPL",
                 CFBundleVersion="0.3.0", CFBundleShortVersionString="0.3.0",
@@ -96,6 +98,8 @@ def main():
             parser.error("Build on macOS 14+ or Windows x64")
         zipapp.create_archive(root / "pointdesk", work / archive.name,
                               filter=lambda p: p.suffix == ".py", compressed=True)
+        with zipfile.ZipFile(work / archive.name, "a", zipfile.ZIP_DEFLATED) as runtime:
+            runtime.write(root / "LICENSE", "LICENSE")
         # macOS cannot rename over a nonempty bundle. Keep the previous one until
         # its complete, signed replacement is ready on the same volume.
         destination = dist / app.name
