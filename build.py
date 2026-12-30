@@ -37,7 +37,7 @@ def build_mac(work):
     (resources / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
     info = dict(CFBundleIdentifier="local.pointdesk.controls", CFBundleName="PointDesk",
                 CFBundleExecutable="PointDesk", CFBundlePackageType="APPL",
-                CFBundleVersion="0.3.0", CFBundleShortVersionString="0.3.0",
+                CFBundleVersion="0.3.1", CFBundleShortVersionString="0.3.1",
                 CFBundleIconFile="PointDesk.icns", LSMinimumSystemVersion="14.0",
                 NSHighResolutionCapable=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))

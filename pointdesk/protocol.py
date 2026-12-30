@@ -1,5 +1,6 @@
 """Small stdio MCP endpoint. One client per process, no global screen buffer."""
 import json
+import sys
 from activity import Session
 import workspace
 from bridge import DeskError, KEYS, SHORTCUTS, VERSION, encode_text, require
@@ -68,6 +69,20 @@ def catalog(desk):
                   "text": {"type": "string", "maxLength": 512},
                   "background": {"type": "boolean", "default": True}},
                  ["action", "app"], False)]
+        if sys.platform == "darwin" and not desk.demo:
+            for item in result[-2:]:
+                item["inputSchema"]["properties"].update({
+                    "scope": {"type": "string", "enum": list(workspace.MAC_SCOPES),
+                              "description": "Mac window controls only. toolbar excludes web pages. web searches page content only."},
+                    "role": {"type": "string", "enum": list(workspace.MAC_ROLES)},
+                })
+            result[-2]["inputSchema"]["properties"]["label"] = {"type": "string", "minLength": 1, "maxLength": 200}
+            result[-2]["description"] += (
+                " For Mac controls, filter by exact label, role or scope. If truncated, narrow the lookup. "
+                "Use scope=toolbar for Brave's address bar and New Tab, scope=web for page controls.")
+            result[-1]["description"] += (
+                " For native Mac windows press defaults to button. Specify role=link for accessible links. "
+                "Use role=field for set_text. Match the exact label and scope returned by controls.")
     return result
 
 

@@ -86,6 +86,12 @@ PointDesk still checks window ownership and respects secure input and system aut
 
 Background actions require a unique accessible target. They never fall back to a global click. Minimized windows, virtualized lists, games, custom editors, and browser-rendered interfaces may expose incomplete controls. Some apps react to an accessibility request by changing focus themselves. Mac launch discovery covers ordinary applications in system, local and user Applications and Utilities folders. Windows launch discovery covers supported built-in apps and eligible machine-wide App Paths. No arbitrary executable paths, launch arguments or shell commands are accepted.
 
+### Mac browser controls
+
+For a native browser window, use `scope: "toolbar"` to search outside web content or `scope: "web"` to search the page. Use `workspace_inspect` with `action: "controls"`, the app, window ID and an exact `label` if the preview is truncated. Use the returned role. A native press defaults to `button` and requires `role: "link"` for a link. Use `field` with `set_text`. Missing, duplicate and incomplete matches block input. Brave's New Tab button and address field are restricted to the toolbar even if a page uses the same labels.
+
+Mac snapshots take one complete ScreenCaptureKit frame with audio off and stop the stream before returning the image. The helper has a four-second capture deadline. A timed-out read reports the last known stage and returns no action token. PointDesk never automatically replays the operation.
+
 ## Act in the foreground
 
 1. For an explicit request, use `screen_snapshot` with `{"mode":"current","for_action":true}`. The message contains the image, pixel dimensions, sampled pointer location, foreground app and a one-use frame ID. Ordinary viewing omits `for_action`. Use `status` or `test` for diagnostics.
@@ -108,7 +114,7 @@ python3 -I dist/pointdesk.pyz config --demo
 
 For a one-command source install, use `python3 -I build.py --install --client codex` with your preferred mode. On Mac, `python3 -B tests/codex_offline.py` runs an optional isolated Codex test with networking disabled. CI compiles both platforms and tests synthetic frames and simulated input. CI never sends a live click.
 
-For an optional real background test on an unlocked Mac with Accessibility already granted, use `python3 -B tests/mac_background.py`. A small temporary test app may briefly appear in the Dock. The test operates only on its own uniquely identified window, checks the field and button result, requests a normal quit, and reports if focus changes. No screenshots or global key events are involved.
+For an optional real background test on an unlocked Mac with Accessibility already granted, use `python3 -B tests/mac_background.py`. A small temporary test app may briefly appear in the Dock. The test operates only on its own uniquely identified window, checks the field and button result, requests a normal quit, and reports if focus changes. The default test uses no screenshots or global key events. To verify captures with existing screen access, run `python3 -B tests/mac_background.py --fixture-capture`. The test helper is compiled with only the temporary sample window available to its capture filter. It checks a colored field in the returned JPEG in memory.
 
 ## Credit and license
 

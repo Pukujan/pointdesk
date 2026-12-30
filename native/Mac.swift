@@ -5,6 +5,7 @@ import CryptoKit
 import Foundation
 import CoreGraphics
 import ScreenCaptureKit
+import VideoToolbox
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -100,7 +101,9 @@ struct Request: Decodable {
     let op: String
     let app, target, display, action, button, key, text, window, label: String?
     let width, height, x, y, lines, count: Int?
-    let background: Bool?
+    let background, captureProgress: Bool?
+    let role: String?
+    let scope: ControlScope?
 
     func plainText() throws -> String {
         guard let text = text, (1...512).contains(text.utf16.count),
@@ -187,6 +190,61 @@ struct Foreground {
     }
 }
 
+// The screenshot RPC can lose its ReplayKit connection without ever calling
+// its completion handler. Ask ScreenCaptureKit for one complete video frame
+// instead. No recorder, audio, pending frame reuse or second capture attempt.
+private final class SingleFrame: NSObject, SCStreamOutput, SCStreamDelegate {
+    private let output = AsyncThrowingStream<CGImage, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    private let queue = DispatchQueue(label: "local.pointdesk.snapshot", qos: .userInitiated)
+    private var settled = false // accessed only by the serial sample queue
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        output.continuation.finish(throwing: error)
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
+                of type: SCStreamOutputType) {
+        guard !settled, type == .screen, sample.isValid,
+              let metadata = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]],
+              let raw = metadata.first?[.status] as? Int, let status = SCFrameStatus(rawValue: raw),
+              status != .idle, status != .started else { return }
+        settled = true
+        var image: CGImage?
+        guard status == .complete, let buffer = sample.imageBuffer,
+              VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image) == noErr,
+              let image else {
+            output.continuation.finish(throwing: SnapshotError("No complete frame was available."))
+            return
+        }
+        output.continuation.yield(image)
+        output.continuation.finish()
+    }
+
+    func read(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async throws -> CGImage {
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        defer { try? stream.removeStreamOutput(self, type: .screen) }
+        try await stream.startCapture()
+        // A running stream with no complete sample should still stop even if
+        // its parent MCP client has already exited.
+        queue.asyncAfter(deadline: .now() + 3) { [continuation = output.continuation] in
+            continuation.finish(throwing: SnapshotError("Screen capture stalled before a complete frame."))
+        }
+        var iterator = output.stream.makeAsyncIterator()
+        let first: CGImage?
+        do {
+            first = try await iterator.next()
+        } catch {
+            try? await stream.stopCapture()
+            throw error
+        }
+        try await stream.stopCapture()
+        guard let first else { throw SnapshotError("Capture stopped before the first frame.") }
+        return first
+    }
+}
+
 extension Frame {
     func result(app: String, target: String, display: String) throws -> JSON {
         ["app": app, "target": target, "display": display,
@@ -196,7 +254,15 @@ extension Frame {
     }
 
     @MainActor
-    static func capture() async throws -> JSON {
+    static func capture(progress: Bool = false) async throws -> JSON {
+        func stage(_ name: String) throws {
+            // Optional progress markers let the parent identify a stalled
+            // capture without logging any window or image data.
+            if progress {
+                try FileHandle.standardOutput.write(contentsOf: Data("@\(name)\n".utf8))
+            }
+        }
+        try stage("source")
         guard CGPreflightScreenCaptureAccess() else {
             throw SnapshotError("Screen recording access is unavailable for this process.")
         }
@@ -205,22 +271,35 @@ extension Frame {
         guard let display = content.displays.first(where: { $0.displayID == screen.id }) else {
             throw SnapshotError("Display unavailable. Request a new snapshot.")
         }
+        #if POINTDESK_FIXTURE_ONLY
+        let filter = try sampleFilter(content, display: display)
+        #else
         let filter = SCContentFilter(display: display, excludingWindows: [])
+        #endif
         let config = SCStreamConfiguration()
         let bounds = screen.bounds
         let factor = min(CGFloat(filter.pointPixelScale), 1920 / max(bounds.width, bounds.height))
         config.width = max(1, Int((bounds.width * factor).rounded()))
         config.height = max(1, Int((bounds.height * factor).rounded()))
+        #if POINTDESK_FIXTURE_ONLY
+        config.showsCursor = false
+        #else
         config.showsCursor = true
+        #endif
         config.scalesToFit = true
         config.capturesAudio = false
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.queueDepth = 3
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
 
         let front = Foreground(windows: Window.list())
         let sample = try Display.pointer()
         guard bounds.contains(sample) else {
             throw SnapshotError("Pointer changed displays. Request a new snapshot.")
         }
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        try stage("frame")
+        let image = try await SingleFrame().read(filter, config)
+        try stage("encode")
         let current = Foreground(windows: Window.list())
         guard current.app == front.app, current.target == front.target,
               CGDisplayBounds(screen.id) == bounds else {
@@ -230,6 +309,14 @@ extension Frame {
                                                      to: CGSize(width: image.width, height: image.height)))
         return try frame.result(app: front.app, target: front.target,
                                 display: screen.identifier(width: image.width, height: image.height))
+    }
+}
+
+enum ControlScope: String, Decodable {
+    case window, toolbar, web
+
+    func includes(webArea: Bool) -> Bool {
+        self == .window || (self == .web) == webArea
     }
 }
 
@@ -300,7 +387,7 @@ enum Input {
             let title = label(element)?.lowercased() ?? ""
             return ["password", "passcode", "recovery key", "one-time code"].contains { title.contains($0) }
         }
-        if [kAXButtonRole, kAXRadioButtonRole, kAXCheckBoxRole].contains(role) {
+        if [kAXButtonRole, kAXRadioButtonRole, kAXCheckBoxRole, "AXLink"].contains(role) {
             let title = label(element)?.lowercased() ?? ""
             return ["allow", "allow once", "always allow", "always allow this app", "allow this conversation",
                     "allow for this session", "grant access", "open system settings", "authorize"].contains(title)
@@ -308,17 +395,23 @@ enum Input {
         return false
     }
 
-    static func validate(_ element: AXUIElement, pid: pid_t, window: AXUIElement) throws {
+    static func validate(_ element: AXUIElement, pid: pid_t, window: AXUIElement,
+                         scope: ControlScope = .window) throws {
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == pid else { throw protected }
         var current = element
+        var webArea = false
         for _ in 0..<40 {
-            if CFEqual(current, window) { return }
+            if CFEqual(current, window) {
+                guard scope.includes(webArea: webArea) else { throw protected }
+                return
+            }
             guard let role = attribute(current, kAXRoleAttribute) as? String,
                   role != kAXSheetRole, role != kAXWindowRole,
                   !protectedControl(current, role: role) else {
                 throw protected
             }
+            if role == "AXWebArea" { webArea = true }
             current = try self.element(current, kAXParentAttribute)
         }
         throw protected
@@ -507,7 +600,7 @@ enum Helper {
                     "capture": CGPreflightScreenCaptureAccess(), "control": Input.permitted,
                     "accessibility": AXIsProcessTrusted(), "post_events": CGPreflightPostEventAccess()]
         case "capture":
-            return try await Frame.capture()
+            return try await Frame.capture(progress: request.captureProgress == true)
         case "act":
             return try Input.perform(request)
         case "workspace":
@@ -668,20 +761,25 @@ enum Workspace {
         return choice
     }
 
-    static func control(_ element: AXUIElement, role: String) -> Control? {
-        let kind: String
+    static func kind(_ role: String) -> String? {
         switch role {
-        case kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole:
+        case kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole: return "button"
+        case "AXLink": return "link"
+        case kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole: return "field"
+        default: return nil
+        }
+    }
+
+    static func control(_ element: AXUIElement, role: String) -> Control? {
+        guard let kind = kind(role) else { return nil }
+        if kind != "field" {
             var actions: CFArray?
             guard AXUIElementCopyActionNames(element, &actions) == .success,
                   (actions as? [String])?.contains(kAXPressAction) == true else { return nil }
-            kind = "button"
-        case kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole:
+        } else {
             var writable = DarwinBoolean(false)
             guard AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success,
                   writable.boolValue else { return nil }
-            kind = "field"
-        default: return nil
         }
         guard Input.attribute(element, kAXEnabledAttribute) as? Bool != false,
               !Input.protectedControl(element, role: role),
@@ -690,49 +788,103 @@ enum Workspace {
         return Control(element: element, label: label, role: kind)
     }
 
-    static func controls(_ window: Entry, pid: pid_t) -> ([Control], Bool) {
-        var queue = [window.element], next = 0
+    // Read structural attributes together. A missing optional attribute is normal,
+    // but a failed AX call cannot prove the rest of the scope has no duplicates.
+    static func structure(_ element: AXUIElement) -> (String, String?, [AXUIElement])? {
+        let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute] as CFArray
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, keys, [], &raw) == .success,
+              let values = raw as? [AnyObject], values.count == 3, let role = values[0] as? String
+        else { return nil }
+        for value in values.dropFirst() where CFGetTypeID(value) == AXValueGetTypeID() {
+            var error = AXError.success
+            guard AXValueGetValue(value as! AXValue, .axError, &error),
+                  error == .attributeUnsupported || error == .noValue else { return nil }
+        }
+        return (role, values[1] as? String, values[2] as? [AXUIElement] ?? [])
+    }
+
+    static func controls(_ window: Entry, pid: pid_t, scope: ControlScope = .window,
+                         label: String? = nil, role requested: String? = nil) -> ([Control], Bool) {
+        var queue = [(window.element, false)], next = 0
         var results: [Control] = []
-        // Bound AX traversal. If incomplete, never guess whether a label is unique.
+        var truncated = false
+        // A short, unfiltered preview and an exact look-up have different budgets.
+        // The 128-result cap applies only to matches, never to unrelated controls.
+        let limit = label == nil && scope == .window && requested == nil ? 1024 : 12288
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
         while next < queue.count {
-            let item = queue[next]
+            let (item, inPage) = queue[next]
             next += 1
             var owner: pid_t = 0
-            guard AXUIElementGetPid(item, &owner) == .success, owner == pid,
-                  let role = Input.attribute(item, kAXRoleAttribute) as? String,
-                  role != kAXSheetRole, role != kAXMenuRole,
+            guard ProcessInfo.processInfo.systemUptime < deadline,
+                  AXUIElementGetPid(item, &owner) == .success, owner == pid else { return (results, true) }
+            // Browser-only lookups should not request even the first group of page children.
+            if scope == .toolbar, Input.attribute(item, kAXRoleAttribute) as? String == "AXWebArea" { continue }
+            guard let (role, subrole, children) = structure(item) else { return (results, true) }
+            let web = inPage || role == "AXWebArea"
+            guard !(web && scope == .toolbar), role != kAXSheetRole, role != kAXMenuRole,
                   role != kAXWindowRole || CFEqual(item, window.element) else { continue }
-            let subrole = Input.attribute(item, kAXSubroleAttribute) as? String
             guard subrole != kAXSecureTextFieldSubrole, subrole != kAXCloseButtonSubrole,
                   subrole != kAXMinimizeButtonSubrole, subrole != kAXZoomButtonSubrole else { continue }
-            if let candidate = control(item, role: role) {
+            if scope.includes(webArea: web), let kind = kind(role),
+               requested == nil || requested == kind,
+               label == nil || label == Input.label(item),
+               let candidate = control(item, role: role), label == nil || candidate.label == label {
                 if results.count >= 128 { return (results, true) }
                 results.append(candidate)
-                continue
             }
-            guard let children = Input.attribute(item, kAXChildrenAttribute) as? [AXUIElement] else { continue }
-            if children.count > 1024 - queue.count { return (results, true) }
-            queue.append(contentsOf: children)
+            let space = limit - queue.count
+            if children.count > space {
+                if label != nil { return (results, true) }
+                truncated = true
+            }
+            queue.append(contentsOf: children.prefix(space).map { ($0, web) })
         }
-        return (results, false)
+        return (results, truncated)
     }
 
     static func interact(_ request: Request, app: NSRunningApplication, window: Entry) throws -> JSON {
-        let (items, partial) = controls(window, pid: app.processIdentifier)
-        if request.action == "controls" {
-            return ["controls": items.map { ["label": $0.label, "role": $0.role] }, "truncated": partial]
+        let scope = request.scope ?? .window
+        let role: String?
+        switch request.action {
+        case "controls": role = request.role
+        case "press":
+            role = request.role ?? "button"
+            guard role == "button" || role == "link" else { throw protected }
+        case "set_text":
+            guard request.role == nil || request.role == "field" else { throw protected }
+            role = "field"
+        default: throw protected
         }
-        let role = request.action == "press" ? "button" : "field"
-        let matching = items.filter { $0.label == request.label && $0.role == role }
-        guard !partial, matching.count == 1, let control = matching.first else {
-            throw SnapshotError("No unique, enabled control with this exact label in a complete window listing.")
+        let (items, partial) = controls(window, pid: app.processIdentifier, scope: scope,
+                                        label: request.label, role: role)
+        if request.action == "controls" {
+            var result: JSON = ["controls": items.map { ["label": $0.label, "role": $0.role] },
+                                "truncated": partial, "scope": scope.rawValue]
+            if partial { result["note"] = "Incomplete results. Narrow controls by exact label, role or toolbar/web scope." }
+            return result
+        }
+        guard request.label != nil, let role else { throw protected }
+        guard !partial else {
+            throw SnapshotError("Incomplete accessibility scan. Cannot verify uniqueness. No input sent.")
+        }
+        guard let control = items.first else {
+            throw SnapshotError("No enabled \(role) with this exact accessible label in \(scope.rawValue). No input sent.")
+        }
+        guard items.count == 1 else {
+            throw SnapshotError("Multiple enabled controls match this role and label. No input sent.")
         }
         let current = try select(windows(app), id: window.id)
         guard CFEqual(window.element, current.element), !app.isTerminated,
               let currentRole = Input.attribute(control.element, kAXRoleAttribute) as? String,
               let selected = self.control(control.element, role: currentRole),
               selected.label == control.label, selected.role == role else { throw unavailable }
-        try Input.validate(control.element, pid: app.processIdentifier, window: current.element)
+        try Input.validate(control.element, pid: app.processIdentifier, window: current.element, scope: scope)
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pointdesk")
+        guard !["paused", "disabled"].contains(where: {
+            FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
+        }) else { throw SnapshotError("PointDesk input stopped locally.") }
         try Input.idle()
         if request.action == "press" {
             guard AXUIElementPerformAction(control.element, kAXPressAction as CFString) == .success else {

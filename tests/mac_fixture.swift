@@ -1,5 +1,26 @@
 // Built twice from one executable: a non-UI launcher and its temporary AppKit fixture.
 import AppKit
+import ImageIO
+
+// The fixture uses a green field. Check the returned JPEG in memory, so an
+// all-black frame with just the pointer ring cannot pass as a working capture.
+private func verifyImage() -> Bool {
+    let bytes = FileHandle.standardInput.readDataToEndOfFile()
+    guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let space = CGColorSpace(name: CGColorSpace.sRGB) else { return false }
+    var pixels = [UInt8](repeating: 0, count: 320 * 180 * 4)
+    return pixels.withUnsafeMutableBytes { data in
+        guard let context = CGContext(data: data.baseAddress, width: 320, height: 180,
+                                      bitsPerComponent: 8, bytesPerRow: 320 * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 320, height: 180))
+        return stride(from: 0, to: data.count, by: 4).contains { i in
+            data[i] < 95 && data[i+1] > 145 && data[i+2] < 125
+        }
+    }
+}
 
 private func mark(_ file: String, in root: URL) {
     try? Data().write(to: root.appendingPathComponent(file), options: .atomic)
@@ -46,6 +67,10 @@ private func launch(_ root: URL) {
         guard let app = launched else { continue }
         if app.isTerminated { return }
         let matches = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        // LaunchServices can remove a quitting app before isTerminated changes.
+        if matches.isEmpty, FileManager.default.fileExists(atPath: root.appendingPathComponent("closed").path) {
+            continue
+        }
         guard matches.count == 1, matches[0].processIdentifier == app.processIdentifier else {
             mark("invalid-target", in: root)
             return
@@ -61,6 +86,7 @@ private final class Sample: NSObject, NSApplicationDelegate {
     private let root = Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath()
     private let field = NSTextField(frame: NSRect(x: 20, y: 96, width: 240, height: 26))
     private var window: NSWindow!
+    private var decoy: NSTextField?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard UUID(uuidString: root.lastPathComponent) != nil,
@@ -71,7 +97,15 @@ private final class Sample: NSObject, NSApplicationDelegate {
         window.title = "PointDesk " + root.lastPathComponent.prefix(8)
         window.isRestorable = false
         window.isReleasedWhenClosed = false
+        // A physical click belongs to the user's work. This test only needs AX.
+        window.ignoresMouseEvents = true
         field.placeholderString = "Sample text"
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("capture").path) {
+            field.backgroundColor = NSColor(srgbRed: 0.1, green: 0.82, blue: 0.25, alpha: 1)
+            field.drawsBackground = true
+        } else {
+            window.alphaValue = 0
+        }
         field.setAccessibilityLabel("Sample text")
         let button = NSButton(title: "Check sample", target: self, action: #selector(check))
         button.frame = NSRect(x: 60, y: 35, width: 160, height: 38)
@@ -88,12 +122,65 @@ private final class Sample: NSObject, NSApplicationDelegate {
         }
     }
 
+    // A local AX tree, with no browser, network, real pages or global input.
+    // The page deliberately copies toolbar labels and exceeds both preview caps.
+    private func addBrowser() {
+        let page = NSView(frame: NSRect(x: 0, y: 0, width: 255, height: 90))
+        page.setAccessibilityElement(true)
+        page.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXWebArea"))
+        window.contentView?.addSubview(page)
+        func button(_ label: String, in parent: NSView, tag: Int = 0, link: Bool = false) {
+            let button = NSButton(title: label, target: self, action: #selector(browserPress(_:)))
+            button.frame = NSRect(x: 0, y: 0, width: 130, height: 25)
+            button.tag = tag
+            if link { button.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXLink")) }
+            parent.addSubview(button)
+        }
+        let address = "Address and search bar"
+        field.setAccessibilityLabel(address)
+        field.placeholderString = address
+        button("New Tab", in: window.contentView!, tag: 1)
+        let fake = NSTextField(frame: field.frame)
+        fake.setAccessibilityLabel(address)
+        page.addSubview(fake)
+        decoy = fake
+        button("New Tab", in: page)
+        button("Repeated", in: page, link: true)
+        button("Allow", in: page, link: true)
+        for number in 0..<140 { button("Unrelated \(number)", in: page) }
+        for _ in 0..<950 {
+            let leaf = NSView(frame: .zero)
+            leaf.setAccessibilityElement(true)
+            leaf.setAccessibilityRole(.group)
+            page.addSubview(leaf)
+        }
+        button("Show all posts", in: page, tag: 2)
+        button("Show all experiences", in: page, tag: 3, link: true)
+        button("Repeated", in: page, link: true)
+        mark("browser-ready", in: root)
+    }
+
+    @objc private func browserPress(_ sender: NSButton) {
+        let tags = [1: "tab", 2: "posts", 3: "experiences"]
+        guard let event = tags[sender.tag], decoy?.stringValue == "",
+              field.stringValue == "https://sample.invalid/",
+              !FileManager.default.fileExists(atPath: root.appendingPathComponent(event).path) else {
+            mark("wrong-value", in: root)
+            return
+        }
+        mark(event, in: root)
+    }
+
     @objc private func check() {
         let expected = "sample-" + root.lastPathComponent.suffix(8)
         mark(field.stringValue == expected ? "verified" : "wrong-value", in: root)
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("browser").path) {
+            addBrowser()
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        mark("fixture-active", in: root)
         mark("focus-changed", in: root)
         NSApp.terminate(nil)
     }
@@ -106,7 +193,9 @@ private final class Sample: NSObject, NSApplicationDelegate {
 @main
 private struct Fixture {
     static func main() {
-        if CommandLine.arguments.dropFirst().first == "--launch" {
+        if CommandLine.arguments.dropFirst().first == "--check-image" {
+            exit(verifyImage() ? 0 : 1)
+        } else if CommandLine.arguments.dropFirst().first == "--launch" {
             let executable = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
             launch(executable.deletingLastPathComponent())
         } else if Bundle.main.bundleURL.pathExtension == "app" {

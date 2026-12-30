@@ -11,7 +11,7 @@ import sys
 import time
 import unicodedata
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 SHORTCUTS = ("copy", "paste", "cut", "select_all", "undo", "redo", "find", "save",
              "new_window", "new_tab", "close_tab", "address_bar", "reload", "zoom_in", "zoom_out")
 TTL = 20
@@ -34,16 +34,37 @@ def app_name(value):
     return value.casefold()
 
 
+def capture_reply(raw):
+    """Only complete, known stage markers may appear in a timeout diagnosis."""
+    names = {b"@source": "source", b"@frame": "frame", b"@encode": "encode"}
+    stage = "startup"
+    while raw.startswith(b"@") and b"\n" in raw:
+        marker, _, raw = raw.partition(b"\n")
+        if marker not in names:
+            raise DeskError("Invalid capture progress. No input sent.")
+        stage = names[marker]
+    return stage, raw
+
+
 def native(request):
     filename = "pointdesk-native.exe" if os.name == "nt" else "pointdesk-native"
     program = Path(sys.argv[0]).resolve().parent / filename
     require(program.is_file(), "Native helper missing. Build or extract both files together.")
+    capture = sys.platform == "darwin" and request.get("op") == "capture"
+    if capture:
+        request = dict(request, captureProgress=True)
     try:
         result = subprocess.run([str(program)], input=json.dumps(request).encode(),
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=12, check=True,
+                                timeout=4 if capture else 12, check=True,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        data = json.loads(result.stdout.decode("utf-8-sig"))
+        raw = capture_reply(result.stdout)[1] if capture else result.stdout
+        data = json.loads(raw.decode("utf-8-sig"))
+    except subprocess.TimeoutExpired as error:
+        if capture:
+            stage, _ = capture_reply(error.stdout or b"")
+            raise DeskError(f"Screen capture timed out during {stage}. No image or action token returned. No input sent.") from error
+        raise DeskError("Native helper timed out. Do not retry input automatically.") from error
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         raise DeskError("Native helper failed or timed out. Do not retry input automatically.") from error
     require(isinstance(data, dict), "Unexpected helper response.")
@@ -234,7 +255,7 @@ class Desktop:
                     data = current
             info = {key: data.get(key) for key in ("app", "capture", "control")}
             info.update({key: data[key] for key in ("accessibility", "post_events") if key in data})
-            info.update(demo=self.demo, disabled=disabled,
+            info.update(version=VERSION, demo=self.demo, disabled=disabled,
                         input_configured=self.foreground or bool(self.allowed),
                         foreground_mode=self.foreground, workspace_mode=self.workspace and not self.demo,
                         paused=self.gate.paused.exists(), app_allowed=self.allows(info["app"]))

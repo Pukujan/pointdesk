@@ -1,10 +1,14 @@
 """Address an application by ID and a window by opaque ID. No arbitrary commands."""
+import sys
+
 from bridge import app_name, encode_text, require, single_line
 
 READ = ("list", "windows", "controls")
 WRITE = ("launch", "activate", "minimize", "restore", "close", "quit", "press", "set_text")
 WINDOW = ("controls", "minimize", "restore", "close", "press", "set_text")
 LABELED = ("press", "set_text")
+MAC_ROLES = ("button", "link", "field")
+MAC_SCOPES = ("window", "toolbar", "web")
 
 
 def plan(desk, args, *, change):
@@ -24,10 +28,25 @@ def plan(desk, args, *, change):
     request["app"] = name
     if action in WINDOW or (action == "activate" and "window" in args):
         request["window"] = single_line(args.get("window"))
-    if action in LABELED:
+    native_controls = (sys.platform == "darwin" and not desk.demo
+                       and action in ("controls", "press", "set_text"))
+    if action in LABELED or (native_controls and "label" in args):
         label = single_line(args.get("label"), 200)
         require(label.strip(), "Use an exact, nonempty control label.")
         request["label"] = label
+    if native_controls:
+        if "role" in args:
+            roles = {"press": ("button", "link"), "set_text": ("field",), "controls": MAC_ROLES}
+            require(args["role"] in roles[action], "Use a native button or link for press and field for set_text.")
+            request["role"] = args["role"]
+        if "scope" in args:
+            require(args["scope"] in MAC_SCOPES, "Choose window, toolbar or web for native controls.")
+            request["scope"] = args["scope"]
+        # A web page can copy a browser's labels. Never resolve these against page content.
+        if name == "com.brave.Browser" and (action, request.get("label", "").casefold()) in (
+                ("set_text", "address and search bar"), ("press", "new tab")):
+            require(request.get("scope") != "web", "Use toolbar for this Brave control.")
+            request["scope"] = "toolbar"
     if action == "set_text":
         request["text"] = single_line(args.get("text"))
     if action == "launch":

@@ -61,6 +61,42 @@ class Workspace(TestCase):
         workspace.perform(self.desk, {"action": "quit", "app": APP})
         self.assertEqual(self.calls[-1], {"op": "workspace", "action": "quit", "app": APP})
 
+    def test_mac_native_link_and_toolbar_targets(self):
+        if sys.platform != "darwin":
+            self.skipTest("Mac-only native controls")
+        target = dict(app="com.brave.Browser", window=WINDOW)
+        server = Server(self.desk)
+        server.handle(dict(jsonrpc="2.0", id=1, method="initialize"))
+        for name, action in [("workspace_inspect", "controls"), ("workspace_action", "press")]:
+            props = server.tools[name]["inputSchema"]["properties"]
+            self.assertIn("scope", props)
+            self.assertIn("link", props["role"]["enum"])
+            args = dict(target, action=action, role="link", scope="web", label="Learn more")
+            reply = server.handle(dict(jsonrpc="2.0", id=2, method="tools/call",
+                                       params=dict(name=name, arguments=args)))
+            self.assertFalse(reply["result"]["isError"])
+            self.assertEqual(self.calls[-1], dict(args, op="workspace"))
+        for action, label, extra in [("press", "New Tab", {}), ("press", "New tab", {"role": "button"}),
+                                     ("set_text", "Address and search bar", {"text": "sample", "role": "field"})]:
+            args = dict(target, action=action, label=label, **extra)
+            workspace.perform(self.desk, args)
+            self.assertEqual(self.calls[-1], dict(args, op="workspace", scope="toolbar"))
+        self.assertEqual(len(self.calls), 5)
+
+    def test_filter_boundaries(self):
+        target = dict(app="com.brave.Browser", window=WINDOW)
+        press = dict(target, action="press", label="New Tab")
+        for bad in ({"scope": "web"}, {"scope": "typo"}, {"role": "field"}, {"role": None},
+                    {"action": "set_text", "text": "sample", "role": "link"},
+                    {"action": "set_text", "text": "sample", "label": "Address and search bar", "scope": "web"},
+                    {"action": "activate", "scope": "toolbar"}, {"app": BLOCKED, "role": "link"}):
+            with self.subTest(bad=bad), self.assertRaises(DeskError):
+                workspace.perform(self.desk, dict(press, **bad))
+        for bad in ({"role": "textbox"}, {"scope": []}, {"label": "  "}, {"label": "A\nB"}):
+            with self.subTest(bad=bad), self.assertRaises(DeskError):
+                workspace.inspect(self.desk, dict(target, action="controls", **bad))
+        self.assertFalse(self.calls)
+
     def test_named_press_and_field_input(self):
         for args in ({"action": "press", "label": "Check sample"},
                      {"action": "set_text", "label": "Title", "text": "Message à écrire"}):
