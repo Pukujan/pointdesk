@@ -11,7 +11,7 @@ import sys
 import time
 import unicodedata
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 SHORTCUTS = ("copy", "paste", "cut", "select_all", "undo", "redo", "find", "save",
              "new_window", "new_tab", "close_tab", "address_bar", "reload", "zoom_in", "zoom_out")
 TTL = 20

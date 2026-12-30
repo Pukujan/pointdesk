@@ -1,5 +1,6 @@
 """Address an application by ID and a window by opaque ID. No arbitrary commands."""
 import sys
+import web
 
 from bridge import app_name, encode_text, require, single_line
 
@@ -71,9 +72,18 @@ def simulated(request):
     return {"ok": True, "simulated": True, "input_sent": False, "action": action}
 
 
+def dispatch(desk, kind, request):
+    if desk.demo:
+        return simulated(request)
+    if (request.get("scope") == "web" and request.get("app") in web.APPS.values()
+            and hasattr(desk, "router")):
+        return desk.router.named_page(request)
+    return desk.live(kind, request)
+
+
 def inspect(desk, args):
     request = plan(desk, args, change=False)
-    result = simulated(request) if desk.demo else desk.live("inspect", request)
+    result = dispatch(desk, "inspect", request)
     if request["action"] == "list":
         query = args.get("query", "").casefold().strip()
         rows = [app for app in result["apps"]
@@ -94,6 +104,6 @@ def perform(desk, args):
     with desk.gate.locked() as handle:
         desk.gate.check()
         require(desk.gate.read(handle) is None, "Another agent reserved an action. No input sent.")
-        result = simulated(request) if desk.demo else desk.live("control", request)
+        result = dispatch(desk, "control", request)
         require(result.get("ok") is True, "Result uncertain. Check the app before doing anything else.")
         return [encode_text(result)]

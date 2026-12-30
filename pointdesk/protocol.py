@@ -2,6 +2,8 @@
 import json
 import sys
 from activity import Session
+import clips
+import web
 import workspace
 from bridge import DeskError, KEYS, SHORTCUTS, VERSION, encode_text, require
 
@@ -83,6 +85,15 @@ def catalog(desk):
             result[-1]["description"] += (
                 " For native Mac windows press defaults to button. Specify role=link for accessible links. "
                 "Use role=field for set_text. Match the exact label and scope returned by controls.")
+    if sys.platform == "darwin" and desk.workspace and not desk.demo:
+        for item in result[-2:]:
+            item["description"] = "For browser pages prefer browser_control. " + item["description"]
+        result.extend([
+            tool("browser_control", web.GUIDANCE + "Use controls with an exact label for long pages. "
+                 "For press, set_text or explicit enter pass target, ticket, role and label. "
+                 "Read controls again to verify. close releases this target only. Never approve permissions.",
+                 web.SCHEMA, ["action"], False),
+            tool("record_target", clips.HELP, clips.SCHEMA, ["action"], False)])
     return result
 
 
@@ -91,6 +102,9 @@ class Server:
         self.desktop = desktop
         self.tools = {item["name"]: item for item in catalog(desktop)}
         self.initialized = False
+        self.router = web.Router(desktop)
+        self.recordings = clips.Recordings(desktop, self.router)
+        desktop.router = self.router
 
     def handle(self, request):
         identifier = request.get("id") if isinstance(request, dict) else None
@@ -115,6 +129,8 @@ class Server:
             result = {"protocolVersion": version if version in REVISIONS else REVISIONS[-1],
                       "capabilities": {"tools": {"listChanged": False}},
                       "serverInfo": {"name": "pointdesk", "version": VERSION}}
+            if "browser_control" in self.tools:
+                result["instructions"] = result.get("instructions","") + " " + web.GUIDANCE + clips.HELP
             self.initialized = True
         elif method == "ping":
             result = {}
@@ -131,6 +147,10 @@ class Server:
                 require(set(args) <= self.tools[name]["inputSchema"]["properties"].keys(), "Unknown fields.")
                 if name == "workspace_inspect":
                     content = workspace.inspect(self.desktop, args)
+                elif name == "browser_control":
+                    content = self.router.run(args)
+                elif name == "record_target":
+                    content = self.recordings.run(args)
                 elif name == "workspace_action":
                     content = workspace.perform(self.desktop, args)
                 elif name == "desktop_action":
@@ -166,6 +186,8 @@ def serve(desktop, source, sink):
                 sink.write(json.dumps(response, separators=(",", ":")).encode("ascii") + b"\n")
                 sink.flush()
     finally:
+        server.recordings.close()
+        server.router.close()
         if desktop.session is not None:
             desktop.session.close()
             desktop.session = None

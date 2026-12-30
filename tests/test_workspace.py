@@ -31,6 +31,10 @@ class Workspace(TestCase):
         def fake(request):
             self.calls.append(request)
             op = request["op"]
+            if request.get("action") == "page_target":
+                return {"window": request["window"], "guard": "doc"}
+            if request.get("action") == "controls" and request.get("scope") == "web":
+                return {"controls": [{"label": "Learn more", "role": "link"}]}
             if op == "capture":
                 return {"app": APP, "target": "1", "display": "0", "x": 40, "y": 20,
                         "width": 120, "height": 80, "mime": "image/jpeg",
@@ -75,13 +79,13 @@ class Workspace(TestCase):
             reply = server.handle(dict(jsonrpc="2.0", id=2, method="tools/call",
                                        params=dict(name=name, arguments=args)))
             self.assertFalse(reply["result"]["isError"])
-            self.assertEqual(self.calls[-1], dict(args, op="workspace"))
+            self.assertEqual(self.calls[-1], dict(args, op="workspace", pageGuard="doc"))
         for action, label, extra in [("press", "New Tab", {}), ("press", "New tab", {"role": "button"}),
                                      ("set_text", "Address and search bar", {"text": "sample", "role": "field"})]:
             args = dict(target, action=action, label=label, **extra)
             workspace.perform(self.desk, args)
             self.assertEqual(self.calls[-1], dict(args, op="workspace", scope="toolbar"))
-        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(sum(r["action"] != "page_target" for r in self.calls), 5)
 
     def test_filter_boundaries(self):
         target = dict(app="com.brave.Browser", window=WINDOW)

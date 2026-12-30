@@ -37,7 +37,7 @@ def build_mac(work):
     (resources / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
     info = dict(CFBundleIdentifier="local.pointdesk.controls", CFBundleName="PointDesk",
                 CFBundleExecutable="PointDesk", CFBundlePackageType="APPL",
-                CFBundleVersion="0.3.1", CFBundleShortVersionString="0.3.1",
+                CFBundleVersion="0.3.2", CFBundleShortVersionString="0.3.2",
                 CFBundleIconFile="PointDesk.icns", LSMinimumSystemVersion="14.0",
                 NSHighResolutionCapable=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
@@ -97,7 +97,7 @@ def main():
         else:
             parser.error("Build on macOS 14+ or Windows x64")
         zipapp.create_archive(root / "pointdesk", work / archive.name,
-                              filter=lambda p: p.suffix == ".py", compressed=True)
+                              filter=lambda p: p.suffix in (".py", ".cjs"), compressed=True)
         with zipfile.ZipFile(work / archive.name, "a", zipfile.ZIP_DEFLATED) as runtime:
             runtime.write(root / "LICENSE", "LICENSE")
         # macOS cannot rename over a nonempty bundle. Keep the previous one until

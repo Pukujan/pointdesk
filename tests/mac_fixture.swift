@@ -82,11 +82,101 @@ private func launch(_ root: URL) {
     exit(1)
 }
 
+// A reactive editor. AXValue alone cannot populate this application's draft.
+private final class Draft: NSView {
+    var onEdit: ((String) -> Void)?
+    private var rendered = ""
+    override func accessibilityValue() -> Any? { rendered }
+    override func setAccessibilityValue(_ value: Any?) {}
+    override func accessibilitySelectedText() -> String? { "" }
+    override func accessibilitySelectedTextRange() -> NSRange { NSRange(location: rendered.utf16.count, length: 0) }
+    override func setAccessibilitySelectedText(_ text: String?) {
+        rendered = text ?? ""
+        onEdit?(rendered)
+    }
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        ["setAccessibilityValue:", "setAccessibilitySelectedText:"].contains(NSStringFromSelector(selector))
+            || super.isAccessibilitySelectorAllowed(selector)
+    }
+}
+
+private final class Motion: NSView {
+    var fillColour: NSColor = .black
+    override func draw(_ dirtyRect: NSRect) {
+        fillColour.setFill()
+        bounds.fill()
+    }
+}
+
 private final class Sample: NSObject, NSApplicationDelegate {
     private let root = Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath()
     private let field = NSTextField(frame: NSRect(x: 20, y: 96, width: 240, height: 26))
     private var window: NSWindow!
     private var decoy: NSTextField?
+
+    private var cover: NSWindow?
+    private var draft = ""
+    private var sent = 0
+    private var page: NSView?
+    private var send: NSButton?
+
+    private func makeMotion() {
+        let cover = NSWindow(contentRect: NSRect(x: 20, y: 94, width: 310, height: 190),
+                             styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+        cover.title = "Cover"
+        cover.isRestorable = false
+        cover.ignoresMouseEvents = true
+        cover.isReleasedWhenClosed = false
+        self.cover = cover
+        for (owner, colour) in [(window!, NSColor(srgbRed: 0.04, green: 0.91, blue: 0.19, alpha: 1)),
+                                 (cover, NSColor(srgbRed: 0.94, green: 0.06, blue: 0.94, alpha: 1))] {
+            owner.backgroundColor = .black
+            let bar = Motion(frame: NSRect(x: 0, y: 99, width: 45, height: 60))
+            bar.fillColour = colour
+            owner.contentView?.addSubview(bar)
+            Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { _ in
+                bar.setFrameOrigin(NSPoint(x: (Int(bar.frame.minX) + 17) % 220, y: 99))
+                bar.needsDisplay = true
+                bar.window?.displayIfNeeded()
+            }
+        }
+        cover.orderBack(nil)
+        installDocument()
+    }
+
+    private func installDocument() {
+        page?.removeFromSuperview()
+        let web = NSView(frame: NSRect(x: 0, y: 0, width: 275, height: 90))
+        web.setAccessibilityElement(true)
+        web.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXWebArea"))
+        web.setAccessibilityURL(URL(string: "https://fixture.invalid/same-url"))
+        window.contentView?.addSubview(web)
+        page = web
+        for n in 0..<180 {
+            let other = NSButton(title: "Other \(n)", target: nil, action: nil)
+            other.frame = NSRect(x: 0, y: 0, width: 40, height: 12)
+            web.addSubview(other)
+        }
+        let button = NSButton(title: "Send", target: self, action: #selector(submit))
+        button.frame = NSRect(x: 175, y: 50, width: 70, height: 30)
+        button.isEnabled = false
+        web.addSubview(button)
+        send = button
+        let editor = Draft(frame: NSRect(x: 5, y: 52, width: 150, height: 24))
+        editor.setAccessibilityElement(true)
+        editor.setAccessibilityRole(.textArea)
+        editor.setAccessibilityLabel("Draft")
+        editor.onEdit = { [weak self] value in
+            self?.draft = value
+            self?.send?.isEnabled = value == "sample"
+        }
+        web.addSubview(editor)
+    }
+
+    @objc private func submit() {
+        sent += 1
+        mark(draft == "sample" && sent == 1 ? "posted" : "wrong-value", in: root)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard UUID(uuidString: root.lastPathComponent) != nil,
@@ -111,10 +201,19 @@ private final class Sample: NSObject, NSApplicationDelegate {
         button.frame = NSRect(x: 60, y: 35, width: 160, height: 38)
         window.contentView?.addSubview(field)
         window.contentView?.addSubview(button)
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("motion").path) {
+            window.contentView?.subviews.forEach { $0.removeFromSuperview() }
+            makeMotion()
+        }
         window.orderBack(nil)
         mark("ready", in: root)
         let deadline = ProcessInfo.processInfo.systemUptime + 24
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [root] _ in
+            if FileManager.default.fileExists(atPath: root.appendingPathComponent("switch").path),
+               !FileManager.default.fileExists(atPath: root.appendingPathComponent("switched").path) {
+                self.installDocument()
+                mark("switched", in: root)
+            }
             let stop = ["stop", "focus-changed", "invalid-target"].contains {
                 FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
             }

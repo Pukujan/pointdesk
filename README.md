@@ -88,6 +88,8 @@ Background actions require a unique accessible target. They never fall back to a
 
 ### Mac browser controls
 
+Use [background browser controls and selected video](docs/browser-and-video.md) for the Mac workspace. `browser_control` prefers Playwright in the requested session. It uses the signed-in Agent Chrome task launcher when no browser is specified. Existing personal tabs need a supported connection or verified native controls on the same document. `record_target` saves a silent local MP4 of one connected tab or one selected window on request.
+
 For a native browser window, use `scope: "toolbar"` to search outside web content or `scope: "web"` to search the page. Use `workspace_inspect` with `action: "controls"`, the app, window ID and an exact `label` if the preview is truncated. Use the returned role. A native press defaults to `button` and requires `role: "link"` for a link. Use `field` with `set_text`. Missing, duplicate and incomplete matches block input. Brave's New Tab button and address field are restricted to the toolbar even if a page uses the same labels.
 
 Mac snapshots take one complete ScreenCaptureKit frame with audio off and stop the stream before returning the image. The helper has a four-second capture deadline. A timed-out read reports the last known stage and returns no action token. PointDesk never automatically replays the operation.
@@ -100,7 +102,7 @@ Mac snapshots take one complete ScreenCaptureKit frame with audio off and stop t
 
 Only one PointDesk agent per OS user can reserve an action at a time. Closing the client normally releases the reservation. An abandoned reservation expires. The lock does not coordinate with other software. To stop new live input across PointDesk clients, run `python3 -I pointdesk.pyz pause`. Use `resume` to re-enable configured clients. This does not interrupt an event already dispatched. To stop viewing too, click Stop in the companion. Start restores access without changing the separate input pause.
 
-No listening port, screen history, microphone or continuous watching. Shortcuts such as Copy and Paste use the system clipboard in the target app. PointDesk does not return clipboard contents. Screenshots include all visible windows on the sampled display. Images and arguments go to the requesting client, which can retain or send them to its model. The local lock stores only a short-lived opaque reservation and timing data.
+Ordinary snapshots keep no history. Explicit video requests save local files. The optional tab-sharing process uses a private Unix socket and Playwright's extension transport. Shortcuts such as Copy and Paste use the system clipboard in the target app. PointDesk does not return clipboard contents. Screenshots include all visible windows on the sampled display. Images and arguments go to the requesting client, which can retain or send them to its model. The local lock stores only a short-lived opaque reservation and timing data.
 
 ## Build from source
 
