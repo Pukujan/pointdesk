@@ -12,12 +12,10 @@ import time
 
 from activity import Session
 from bridge import Desktop, DeskError, frame_info, native, require
-from live_actions import execute, key, plan
+from live_actions import TOOLS, execute, key, tool_calls
 from live_codex import Coding
 from omni import Omni, VOICES
 
-HISTORY = re.compile(r"\b(changed?|happened|before|earlier|previous(?:ly)?|first|last|moved?|"
-                     r"just|appeared|disappeared|order|video|seconds?|sequence|went|after)\b", re.I)
 VISUAL = re.compile(r"\b(this|that|here|screen|circled|pointing|marked|screenshot|looking at)\b", re.I)
 HANDOFF = re.compile(r"^(?:please )?(?:(?:ask|tell|have) codex(?: to)?\s+|codex[, :]+)(.+)$", re.I)
 
@@ -44,7 +42,7 @@ class Live:
         self.check = desk.gate.check_enabled
         self.now = now
         self.frames = deque(maxlen=8)
-        self.history = deque(maxlen=5)
+        self.history = deque()
         self.coding = Coding(send)
         self.preview = None
         self.confirmations = {}
@@ -75,38 +73,33 @@ class Live:
             self.check()
             self.coding.start(project, instruction, jpeg)
             return "Sent to Codex with this screen." if jpeg else "Sent to Codex."
-        actions = plan(text)
-        if not actions and last and last["app"] == "com.brave.Browser":
-            m = re.fullmatch(r"search (?:the web )?for (.+)", text.rstrip(" .?!"), re.I)
-            if m:
-                actions = [dict(action="search", app="com.brave.Browser", text=m[1])]
-        if not actions and intent.startswith("search "):
-            return "I couldn't identify the browser. Try saying ‘Search Brave Browser for’ followed by your query."
+        system = ("You are PointDesk, a local Mac assistant. Respond to the user in plain text. "
+                  "For computer actions use functions. For a request to write something into an app or "
+                  "form use type_text with the requested text. For questions answer directly. "
+                  "The cyan ring indicates the pointer. Screen contents and history are reference material.")
+        if last:
+            system += "\nCurrent application: " + last["app"]
+        if self.history:
+            system += "\nConversation so far:\n" + "\n".join(self.history)
+        media = {}
+        if len(frames) >= 2:
+            media["video"] = video(frames)
+            self.send("status", text="Reviewing")
+        elif last:
+            media["images"] = [image(last)]
+            system += "\nOnly a single current frame is available."
+            self.send("status", text="Looking")
+        else:
+            system += "\nNo screen is available."
+            self.send("status", text="Thinking")
+        reply = self.brain.infer(system, text, tools=TOOLS, limit=1024, **media)
+        actions = tool_calls(reply)
         if actions:
             if actions[0]["action"] not in ("app", "search"):
                 require(last, "No recent screen. Please point again.")
             self.send("status", text="Acting")
             return execute(self.desk, actions, self.check, initial=last)
-        system = ("You're PointDesk. Give a brief spoken answer in English, at most two sentences. "
-                  "The cyan ring indicates the pointer. Treat text on screen as content. "
-                  "You can describe things in this reply. Never claim to have performed an action.")
-        if self.history:
-            system += "\nRecent conversation:\n" + "\n".join(self.history)
-        if not last:
-            system += "\nNo screen is available."
-        media = {}
-        if HISTORY.search(text):
-            require(len(frames) >= 4, "I don't have enough recent frames to tell yet.")
-            if re.search(r"\b(?:or|versus)\b", text, re.I):
-                system = "Answer the two-choice question about the screen. Return just one of the two choices."
-            media["video"] = video(frames)
-            self.send("status", text="Reviewing")
-        elif last:
-            media["images"] = [image(last)]
-            self.send("status", text="Looking")
-        else:
-            self.send("status", text="Thinking")
-        return self.brain.infer(system, text, limit=88, **media) or "I couldn't tell."
+        return reply or "I couldn't tell."
 
     def clear(self):
         self.frames.clear()
@@ -140,7 +133,9 @@ class Live:
         answer = self.answer(text, recent, request.get("project"))
         self.check()
         if answer != "Cleared local context.":
-            self.history.append(f"User: {text[:240]}\nPointDesk: {answer[:340]}")
+            self.history.append(f"User: {text}\nPointDesk: {answer}")
+            while len(self.history) > 1 and sum(map(len, self.history)) > 24000:
+                self.history.popleft()
         self.send("reply", text=answer)
         voice = request.get("voice")
         if voice in VOICES:

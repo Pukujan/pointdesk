@@ -70,7 +70,7 @@ private final class PillButton: NSButton {
             image.draw(in: NSRect(origin: center, size: image.size), from: .zero, operation: .sourceOver,
                        fraction: 1, respectFlipped: true, hints: nil)
         } else if !caption.isEmpty {
-            if caption == "Cancel" || caption == "Clear" {
+            if caption == "Cancel" || caption == "Clear" || caption == "Fix access" {
                 text(caption, in: bounds, color: tint, centered: true)
                 return
             }
@@ -101,6 +101,8 @@ final class Pill: NSView {
     private let pen = PillButton(x: 259, width: 32, icon: "pencil", label: "Draw")
     private let more = PillButton(x: 293, width: 32, icon: "ellipsis", label: "PointDesk options")
     private let hide = PillButton(x: 327, width: 32, icon: "xmark", label: "Hide controls")
+    private let repair = PillButton(x: 25, width: 84, icon: nil, label: "Fix access · Open Mac permissions")
+    var onPermissions: (() -> Void)?
     private var caption = ""
     private var dot = apricot
     private var phase: ReplayPhase = .off
@@ -124,18 +126,25 @@ final class Pill: NSView {
         pen.invoked = { [weak self] in self?.onPen?() }
         more.invoked = { [weak self] in self?.onOptions?() }
         hide.invoked = { [weak self] in self?.onHide?() }
+        repair.caption = "Fix access"
+        repair.fill = apricot.withAlphaComponent(0.17)
+        repair.tint = apricot
+        repair.isHidden = true
+        repair.invoked = { [weak self] in self?.onPermissions?() }
+        addSubview(repair)
         hide.tint = quiet
     }
     required init?(coder: NSCoder) { fatalError() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
-    override func resetCursorRects() { addCursorRect(NSRect(x: 0, y: 0, width: 106, height: 46), cursor: .openHand) }
+    override func resetCursorRects() { addCursorRect(NSRect(x: 0, y: 0, width: repair.isHidden ? 106 : 24, height: 46), cursor: .openHand) }
 
     func checkRecordButton() { record.performClick(nil) }
 
     func update(_ state: AccessState, drawing: Bool, duration: Int, error: String? = nil, liveStatus: String? = nil,
                 replay: ReplayPhase = .off, seconds: Int = 0, microphone: Bool = false,
-                recordingIssue: String? = nil, checking: Bool = false, checkResult: String? = nil) {
+                recordingIssue: String? = nil, checking: Bool = false, checkResult: String? = nil,
+                controlMissing: Bool = false) {
         phase = replay
         let reviewing = replay == .review
         let active = replay != .off
@@ -196,6 +205,8 @@ final class Pill: NSView {
                 setAccessibilityLabel("PointDesk, " + (toolTip ?? ""))
             }
         }
+        repair.isHidden = !controlMissing || !state.enabled || active || drawing ||
+            error != nil || checkResult != nil || !state.recent.isEmpty
         pen.fill = drawing ? apricot : nil
         pen.tint = drawing ? ink : .white
         pen.hint(drawing ? "Finish drawing" : "Draw · \(duration) seconds")
@@ -212,6 +223,7 @@ final class Pill: NSView {
         for x in [14, 18] {
             for y in [17, 22, 27] { NSBezierPath(ovalIn: NSRect(x: x, y: y, width: 2, height: 2)).fill() }
         }
+        if !repair.isHidden {return}
         dot.withAlphaComponent(0.18).setFill()
         NSBezierPath(ovalIn: NSRect(x: 27, y: 16, width: 14, height: 14)).fill()
         dot.setFill()

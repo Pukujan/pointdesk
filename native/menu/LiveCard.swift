@@ -8,6 +8,7 @@ final class LiveCard: NSPanel {
     private let mode = NSTextField(labelWithString: "")
     private let question = NSTextField(wrappingLabelWithString: "")
     private let response = NSTextField(wrappingLabelWithString: "")
+    private let scroll = NSScrollView()
     private let input = NSTextField()
     private let skipButton = NSButton(title: "Skip voice", target: nil, action: nil)
     private let endButton = NSButton(title: "End Live", target: nil, action: nil)
@@ -38,7 +39,13 @@ final class LiveCard: NSPanel {
         root.layer?.borderWidth = 1
         root.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         contentView = root
-        for element in [mode, question, response, input, skipButton, endButton] { root.addSubview(element) }
+        for element in [mode, question, scroll, input, skipButton, endButton] { root.addSubview(element) }
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        scroll.documentView = response
+        response.isSelectable = true
         mode.font = .systemFont(ofSize: 12.5, weight: .semibold)
         mode.textColor = accent
         question.textColor = NSColor(white: 0.75, alpha: 1)
@@ -115,15 +122,19 @@ final class LiveCard: NSPanel {
             else if !live.heard.isEmpty { body = "…" }
             else { body = live.micOn ? "Point and ask “What’s this?”" : "Ask about the screen under your pointer." }
         }
-        response.stringValue = body
+        let previous = response.stringValue
+        let changed = body != previous
+        let atEnd = scroll.documentVisibleRect.maxY >= response.frame.height - 2
+        if changed { response.stringValue = body }
         response.toolTip = body
         func measure(_ label: NSTextField, _ cap: CGFloat) -> CGFloat {
             if label.stringValue.isEmpty { return 0 }
-            let fitting = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 300, height: 10000))
+            let fitting = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 300, height: CGFloat.greatestFiniteMagnitude))
             return min(cap, ceil(fitting?.height ?? 22) + 2)
         }
         let q = measure(question, 34)
-        let a = max(22, measure(response, 110))
+        let full = max(22, measure(response, .greatestFiniteMagnitude))
+        let a = min(180, full)
         let bottom: CGFloat = live.active ? 48 : 14
         height = bottom + a + (q == 0 ? 0 : q + 6) + 42
         align(to: panel)
@@ -131,7 +142,12 @@ final class LiveCard: NSPanel {
         endButton.frame = NSRect(x: 252, y: height-35, width: 70, height: 27)
         skipButton.frame = NSRect(x: 168, y: height-35, width: 82, height: 27)
         question.frame = NSRect(x: 14, y: bottom+a+6, width: 300, height: q)
-        response.frame = NSRect(x: 14, y: bottom, width: 300, height: a)
+        scroll.frame = NSRect(x: 14, y: bottom, width: 304, height: a)
+        response.frame = NSRect(x: 0, y: 0, width: 300, height: full)
+        if changed && (!body.hasPrefix(previous) || atEnd) {
+            let follow = body.hasPrefix(previous) && !previous.isEmpty
+            response.scroll(NSPoint(x:0, y:follow ? full-a : 0))
+        }
         if panel.isVisible && !isVisible { orderFrontRegardless() }
     }
 

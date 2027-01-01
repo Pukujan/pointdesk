@@ -54,7 +54,8 @@ class Omni:
         result = generate(self.model, self.processor, chat, temperature=0, verbose=False,
                           image=list(images) or None, audio=[audio] if audio is not None else None,
                           max_tokens=limit, **({"video": [video], "fps": 2.0} if video is not None else {}))
-        return plain(result.text)
+        # Preserve literal text (including Markdown) inside typed tool arguments.
+        return result.text.strip() if tools and "<tool_call>" in result.text else plain(result.text)
 
     def hear(self, pcm):
         import numpy as np

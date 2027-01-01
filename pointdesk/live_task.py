@@ -68,31 +68,38 @@ def workspace_call(desk, op, args, check, progress):
         return dict(out, app=app['app'], name=app['name'])
     if op == 'controls':
         target = resolve(desk, args, check)
+        if 'labels' in args:
+            require('steps' not in args, 'Use either labels or steps.')
+            check()
+            reply = result(workspace.perform(desk, dict(target,action='press_sequence',labels=args['labels'])))
+            return dict(reply,app=target['app'],window=target['window'])
         steps = args.get('steps')
         require(isinstance(steps, list) and steps, 'Name the controls to operate.')
         requests = []
         for step in steps:
             require(isinstance(step, dict) and step.get('action') in ('press', 'set_text')
-                    and step.keys() <= {'action', 'role', 'label', 'text'}, 'Invalid control operation.')
+                    and step.keys() <= {'action', 'role', 'label', 'text', 'scope'}, 'Invalid control operation.')
             request = dict(step, **target)
             workspace.plan(desk, request, change=True)
             requests.append(request)
+        receipts = []
         for index, action in enumerate(requests):
             check()
             try:
-                workspace.perform(desk, action)
+                parts = workspace.perform(desk, action)
+                receipts.append(dict(action=action['action'], label=action['label'], result=result(parts)))
             except DeskError as error:
                 raise DeskError(f'{index} of {len(requests)} confirmed. {error}') from error
             progress(index+1, len(requests), action['label'])
-        return dict(accepted=len(steps), app=target['app'], window=target['window'])
+        return dict(accepted=len(steps), app=target['app'], window=target['window'], receipts=receipts)
     options = args.copy()
     action = options.get('action')
     if op == 'window':
-        require(action in ('minimize','restore','close','activate','quit'), 'Invalid window action.')
+        require(action in ('minimize','restore','close','activate','quit','open_extensions','enter'), 'Invalid window action.')
     if action == 'list':
         if 'app' in options:
             options['query'] = options.pop('app')
-    elif action in ('controls', 'minimize', 'restore', 'close'):
+    elif action in ('controls', 'minimize', 'restore', 'close', 'extensions', 'open_extensions', 'enter'):
         options.update(resolve(desk, options, check))
     else:
         options['app'] = app_named(desk, args.get('app'))['app']
@@ -108,9 +115,10 @@ def inspect_view(desk, args, check):
         if status['capture']:
             capture = desk.live('capture', {'op':'capture'})
             info = frame_info(capture)
-            require(desk.allows(info['app']), 'That app is excluded.')
+            # A display read does not require permission to send input.
+            require(info['app'].casefold() not in desk.excluded, 'That app is excluded.')
             check()
-            desk.last_frame = info
+            desk.last_frame = info if desk.workspace else None
             return dict(image=capture['data'], width=info['width'], height=info['height'], app=info['app'])
         # A user-selected recording can be shared even if the helper lacks
         # an independent display grant. Historical frames never target input.
@@ -120,7 +128,10 @@ def inspect_view(desk, args, check):
     desk.last_frame = None
     query = dict(mode=mode)
     if mode == 'motion':
-        query.update(seconds=args.get('seconds',5),count=4)
+        query.update(seconds=args.get('seconds',5),count=args.get('count',4))
+        query.update({k:args[k] for k in ('anchor','ago','end','back') if k in args})
+    elif mode == 'mark' and 'back' in args:
+        query['back'] = args['back']
     items = replay.read(desk, query)
     meta = result(items)
     require(meta.get('state')!='off' and len(items)>1, 'No recorded moment is available.')

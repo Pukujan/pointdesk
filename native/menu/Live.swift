@@ -172,6 +172,7 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
     private(set) var busy = false
     private var utterance = UUID()
     private var recognition: Task<String,Error>?
+    private var pendingSpeech: [Task<String,Error>] = []
     private var preview: Data?
     private var holding = false
     private var hearingApp = ""
@@ -226,6 +227,8 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
         utterance=UUID()
         recognition?.cancel()
         recognition=nil
+        for job in pendingSpeech { job.cancel() }
+        pendingSpeech.removeAll()
         preview=nil
         holding=false
         gate=SpeechGate()
@@ -259,7 +262,7 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
                 recognition?.cancel()
                 recognition=nil
                 preview=nil
-                hearingApp=frontApp
+                if pendingSpeech.isEmpty { hearingApp=frontApp }
                 holding=busy
                 if holding { pipe?.send(["op":"hold"]) }
                 setStatus("Hearing")
@@ -272,19 +275,32 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
                 let task:Task<String,Error>
                 if let recognition,preview==pcm {task=recognition}
                 else {task=Task {try await LocalSpeech.transcribe(pcm)}}
+                // Preserve finished audio if the next phrase begins while the
+                // transcriber is still finishing the previous one. Only the
+                // newest waiter submits the ordered transcripts.
+                recognition=nil
+                preview=nil
+                pendingSpeech.append(task)
+                let pending=pendingSpeech
                 setStatus("Hearing")
                 Task { [weak self] in
-                    let text=(try? await task.value) ?? ""
+                    var parts=[String]()
+                    for job in pending {
+                        if let part=try? await job.value, !part.isEmpty { parts.append(part) }
+                    }
                     guard let self,current == self.utterance,self.quick else {return}
-                    self.recognition=nil
-                    self.preview=nil
-                    if text.isEmpty {
-                        if self.holding { self.pipe?.send(["op":"cancel","unheard":true]) }
-                        self.busy=false
-                        self.setStatus("Listening")
-                        self.notice="I couldn’t hear that clearly."
-                        self.changed?()
-                    } else {self.quickText(text,app:self.hearingApp,source:"voice")}
+                    self.pendingSpeech.removeAll()
+                    if parts.isEmpty {
+                        if self.holding && self.busy {
+                            self.pipe?.send(["op":"resume"])
+                            self.setStatus("Working")
+                        } else {
+                            self.notice="I couldn’t hear that clearly."
+                            self.setStatus("Listening")
+                        }
+                    } else {
+                        self.quickText(parts.joined(separator:" "),app:self.hearingApp,source:"voice")
+                    }
                     self.holding=false
                 }
             case .discard: break
@@ -305,6 +321,7 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
             memories=event["notes"] as? [String] ?? []
             currentSession=event["current"] as? String
         case "restore":
+            notice=""
             heard=event["user"] as? String ?? ""
             reply=event["answer"] as? String ?? ""
             busy=false
@@ -319,7 +336,7 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
         case "status":status=text
         case "delta":reply+=text;status="Replying"
         case "reply":reply=text
-        case "progress":reply=text;status="Acting"
+        case "progress":status=text
         case "error":notice=text
         case "done":
             busy=false

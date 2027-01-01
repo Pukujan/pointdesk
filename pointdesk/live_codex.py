@@ -86,7 +86,7 @@ class Coding:
                 self.threads[project] = thread
             if proc.returncode or not answer:
                 answer = "Codex couldn't finish. Check the CLI sign-in and project access."
-            self.send("coding", text=answer[:3000], busy=False)
+            self.send("coding", text=answer, busy=False)
 
     def cancel(self):
         with self.lock:

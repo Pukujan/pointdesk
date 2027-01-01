@@ -24,7 +24,8 @@ assert (resources/'pointdesk-native').read_bytes()==(target/'bin/restricted-cont
 for item in ['restricted-control','pointdesk-native']:shutil.copy2(target/'bin'/item,resources/item)
 (app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Check',CFBundleName='Voice Test',CFBundleShortVersionString=version,CFBundlePackageType='APPL',CFBundleIdentifier='local.pointdesk.test.voice',LSBackgroundOnly=True)))
 def run(*args):sp.run(args,check=True,timeout=150)
-for key,text in [('motion','What changed in the video? Name the first and last colors in order.'),('task','In Dispatch Studio, set boxes to twenty six. Set units to thirteen. Press calculate.')]:
+for key,text in [('motion','What changed in the video? Name the first and last colors in order.'),('task','In Dispatch Studio, set boxes to twenty six. Set units to thirteen. Press calculate.'),
+                 ('recall','From our conversation alone, what were the colors in order and which two numbers did you enter? Reply in digits for the numbers. Do not use any tools.')]:
  run('/usr/bin/say','-v','Samantha','-r','182','-o',out/(key+'.aiff'),text)
  run('/usr/bin/afconvert','-f','WAVE','-d','LEI16@16000','-c','1',out/(key+'.aiff'),out/(key+'.wav'))
  with wave.open(str(out/(key+'.wav')),'rb') as wav:(out/(key+'.pcm')).write_bytes(wav.readframes(wav.getnframes()))
@@ -40,16 +41,40 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
    if(bin!=='/usr/bin/python3'||!args.includes('live-task'))throw Error('Only the scoped live worker is permitted');
    return spawn(bin,args,{...opts,env:{...process.env,HOME:%s}})
  };
+ // Verify the actual outgoing images from this generated scene. Only this
+ // disposable worker, never PointDesk itself, writes these samples.
+ const fetchModel=global.fetch,fs=require('node:fs'),base=require('node:path');
+ const fixture=%s;
+ global.fetch=(url,options)=>{
+   if(typeof options?.body==='string' && options.body.startsWith('{')){
+     const payload=JSON.parse(options.body);
+     const messages=payload.messages || payload.input || [];
+     const parts=messages.flatMap(m=>Array.isArray(m.content)?m.content:[]);
+     const pictures=parts.map(part=>part.image_url?.url || part.image_url).filter(x=>typeof x==='string' && x.startsWith('data:image/jpeg;base64,'));
+     if(pictures.length && fs.existsSync(base.join(__dirname,'recall-started'))){
+       fs.writeFileSync(base.join(__dirname,'unexpected-tool'),'image');
+       throw Error('Unexpected image on follow-up.');
+     }
+     if(pictures.length && !fs.existsSync(base.join(fixture,'sent-0.jpg')))
+       pictures.forEach((src,i)=>fs.writeFileSync(base.join(fixture,'sent-'+i+'.jpg'),
+          Buffer.from(src.split(',')[1],'base64'),{mode:0o600,flag:'wx'}));
+   }
+   return fetchModel(url,options);
+ };
  const impl=require('./implementation.cjs'),rpc=impl.Desktop.prototype.request;
  const {Problem}=require('./store.cjs');
  impl.Desktop.prototype.request=function(r,...rest){
+   if(require('node:fs').existsSync(require('node:path').join(__dirname,'recall-started'))){
+     require('node:fs').writeFileSync(require('node:path').join(__dirname,'unexpected-tool'),r.op);
+     throw new Problem('Recall must be based on the conversation alone.');
+   }
    const receiptView=r.op==='target_view' && !r.args.target &&
       ['dispatch studio',%s].includes(r.args.app?.toLowerCase());
    if(!receiptView&&!['motion','controls','inspect'].includes(r.op))throw new Problem('Outside the isolated test: '+r.op);
    return rpc.call(this,r,...rest);
  };
  impl.main(%s);
- """%(json.dumps(temp),json.dumps('org.pointdesk.installer-sample.'+target.name),json.dumps(str(out/'assistant'))))
+ """%(json.dumps(temp),json.dumps(str(out)),json.dumps('org.pointdesk.installer-sample.'+target.name),json.dumps(str(out/'assistant'))))
  capture=(repo/'native/menu/ReplayCapture.swift').read_text()
  capture=capture.replace('private let access = Access.shared','private let access = Access(root:URL(fileURLWithPath:'+json.dumps(str(root))+'))')
  # Keep the personal foreground app identity out of model requests in the fixture.
@@ -105,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
  capture=capture.replace('    func penUp(','''    func feed(_ image:CVPixelBuffer) {capture?.test(image)}
     func exportDemo() throws {
       guard let store else { fatalError() }
-      let query=Data(#"{"mode":"clip","seconds":6}"#.utf8)
+      let query=Data(#"{"mode":"clip","seconds":30}"#.utf8)
       let data=try store.response(query)
       let result=try JSONSerialization.jsonObject(with:data) as! [String:Any]
       try FileManager.default.copyItem(at:store.folder.appendingPathComponent(result["clip"] as! String),
@@ -127,7 +152,8 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
  shell=shell.replace('import WebKit','import WebKit\nimport CoreImage')
  swift=shell+(src/'combined.swiftpart').read_text()
  if window:
-  swift=swift.replace('        let initial=receipt()["count"] as? Int ?? 0','')
+  full=name.startswith('windowFlow')
+  if not full:swift=swift.replace('        let initial=receipt()["count"] as? Int ?? 0','')
   swift=swift.replace('        var sheet:', '''        let tile=NSPanel(contentRect:NSRect(x:0,y:70,width:480,height:270),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         tile.isReleasedWhenClosed=false;tile.ignoresMouseEvents=true;tile.hidesOnDeactivate=false
         tile.title="PointDesk test tile";tile.isRestorable=false
@@ -138,8 +164,8 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
         var sheet:''').replace('replay.feed(pixels!)','check(ReplaySession.testWindow?.isKeyWindow==false && ReplaySession.testWindow?.isMainWindow==false,"isolated tile")')
   swift=swift.replace('            replay.tick()', '            picture.image=sample;picture.displayIfNeeded();replay.tick()')
   swift=swift.replace('The video source below is synthetic. PointDesk records it locally.', 'ScreenCaptureKit records only the test window. The image below is its source.')
-  # Keep this run read-only. The separate interaction movie verifies the native action.
-  swift=swift[:swift.index('        sample=nil;caption=')] + '''
+  # Window-only checks stop before the receiver. windowFlow continues on the isolated receiver.
+  if not full:swift=swift[:swift.index('        sample=nil;caption=')] + '''
         try await pause(900)
         buttons[2].performClick(nil)
         check(replay.phase == .review && !live.active,"end preserves clip")

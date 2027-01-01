@@ -197,6 +197,21 @@
         receiptImage=NSImage(contentsOf:proof);try save(receiptImage!,"receipt")
         caption="Result in the app";note="The receiving app reported the product and stayed in the background."
         try await pause(1900)
+        caption="A follow-up from memory"
+        note="The question omits both colors and both numbers. No repeat inspection or input."
+        let testWorker=Bundle.main.resourceURL!.appendingPathComponent("live")
+        try Data().write(to:testWorker.appendingPathComponent("recall-started"))
+        let prior=live.heard
+        try await speak("recall")
+        try await wait("spoken recall"){live.heard != prior && !live.busy && (!live.reply.isEmpty || !live.notice.isEmpty)}
+        log("recall \(live.heard) / \(live.reply) / \(live.notice)")
+        let recalled=live.reply.lowercased()
+        check(!fm.fileExists(atPath:testWorker.appendingPathComponent("unexpected-tool").path),"no other desktop request")
+        check(live.notice.isEmpty && recalled.range(of:"red[\\s\\S]*green",options:.regularExpression) != nil &&
+            recalled.contains("26") && recalled.contains("13"),"remember the visual answer and confirmed actions")
+        check(receipt()["count"] as? Int == initial+1 && safe(),"no duplicate input or focus change")
+        try save(image(card.contentView!),"recall")
+        try await pause(2000)
         buttons[2].performClick(nil)
         check(replay.phase == .review && !live.active,"ending Live preserves video")
         buttons[0].performClick(nil)

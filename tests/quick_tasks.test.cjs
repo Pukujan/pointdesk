@@ -91,6 +91,8 @@ test('credentials stay out of metadata, saved history stays inside one account',
   s.record('Screen', 'Skipped',{visual:true});
   s.record('Password', 'Skipped');
   assert.equal(s.active.turns.length,1);
+  assert.equal(s.context().recent.length,4);
+  assert.equal(new Sessions(store,profile).context().recent.length,1);
   s.scratch=['in progress'];
   s.select(null);
   assert.deepEqual(s.context(),{preferences:['my project is Maple'],recent:[],state:[]});
@@ -131,7 +133,7 @@ test('the provider chooses the actions and receives the result of every step',as
   let n=0;
   const live=new Live(store,profile,{control:true},desk,(k,v)=>events.push([k,v]),
     async(_,p,input,emit)=>{
-      const {request,context}=JSON.parse(input.text);
+      const {text:request,context}=input;
       assert.equal(request,'Could you open it?');
       assert.equal(context.recent[0].answer,'Example');
       if(n++===0)return [{id:'a',name:'open_app',args:{app:'Example'}}];
@@ -279,13 +281,14 @@ test('only the model chooses whether to call screen, mark or motion',async t=>{
       async(_s,_p,payload,chunk)=>{
         assert(!payload.tools.some(t=>t.name==='keyboard'));
         if(!payload.history.length)return [{id:'1',name,args:{}}];
-        assert.deepEqual(payload.frames,name==='screen'?['A']:['A','B']);
+        assert.deepEqual(payload.history[0][0].frames,name==='screen'?['A']:['A','B']);
         chunk('Red then green');
       });
     await live.handle({op:'turn',text:'What was that?'});
     assert.deepEqual(ops,[name]);
     assert(out.some(([k,x])=>k==='reply'&&x.text==='Red then green'));
-    assert(!JSON.stringify(live.sessions.context()).includes('Red then green'));
+    assert.equal(live.sessions.context().recent.at(-1).answer,'Red then green');
+    assert.deepEqual(new Sessions(live.store,profile).context().recent,[]);
   }
 });
 
@@ -294,7 +297,7 @@ test('a response containing command-like prose remains plain text',async t=>{
     const events=[];
     const live=new Live(sandbox(t),profile,{control:true},{request(){assert.fail()},control(){}},
       (k,v)=>events.push([k,v]),async(_s,_p,payload,chunk)=>{
-        assert.equal(JSON.parse(payload.text).request,text);
+        assert.equal(payload.text,text);
         chunk('!Open ChatGPT');
       });
     await live.handle({op:'turn',text});
@@ -307,8 +310,7 @@ test('interruption holds a completed call until a new utterance cancels it',asyn
   let release,inputs=0,context;
   const live=new Live(sandbox(t),profile,{control:true},{control(){},request(){inputs++;}},()=>{},
     async(_,p,input,emit)=>{
-      const obj=JSON.parse(input.text);
-      if(obj.request==='Second'){context=obj.context;emit('I heard you');return;}
+      if(input.text==='Second'){context=input.context;emit('I heard you');return;}
       await new Promise(r=>{release=r});
       return [{id:'old',name:'open_app',args:{app:'Lab'}}];
     });
@@ -318,7 +320,8 @@ test('interruption holds a completed call until a new utterance cancels it',asyn
   await live.handle({op:'turn',text:'Second'});
   await pending;
   assert.equal(inputs,0);
-  assert.match(context.state[0],/Open Lab/);
+  assert.equal(context.recent.at(-1).status,'interrupted');
+  assert.equal(context.recent.at(-1).user,'Open Lab');
   live.handle({op:'new'});
   assert.deepEqual(live.sessions.context().state,[]);
 });
@@ -363,6 +366,105 @@ test('timing traces include route and stages without transcript or control conte
   assert(!text.includes('Sensitive'));
   const rows=text.trim().split('\n').map(JSON.parse);
   assert(rows.every(r=>r.source==='voice' && r.eval_id==='pointdesk' && r.trace_id===rows[0].trace_id));
-  assert.deepEqual(rows.map(r=>r.stage),['start','model_start','model_end','tool_start','tool_end','model_start','model_end','complete']);
+  assert.deepEqual(rows.map(r=>r.stage),['start','model_start','model_end','tool_start','tool_end','model_start','first_delta','model_end','complete']);
   assert.equal(rows[4].code,'playwright');
+});
+
+test('every enabled Live tool preserves the exchange across turns, without replaying a frame', async t=>{
+  const ops={
+   open_app:[{app:'Example'},{ok:true,name:'Example',app:'org.example',front:true}],
+   open_url:[{url:'https://example.org/sample'},{ok:true,front:true,app:'browser'}],
+   inspect:[{action:'windows',app:'Example'},{windows:[{id:'abc',title:'Cobalt-82'}]}],
+   window:[{action:'minimize',app:'Example'},{ok:true}],
+   controls:[{app:'Example',steps:[{action:'press',label:'Plus'}]},{accepted:1}],
+   keyboard:[{steps:[{key:'Right'}]},{accepted:1}],
+   pointer:[{action:'click'},{input_sent:true}],
+   browser:[{action:'controls',browser:'current'},{target:'synthetic',browser:'brave',mode:'background',controls:[{role:'button',label:'Cobalt-82'}]}],
+   target_view:[{target:'synthetic'},{frames:['PLACEHOLDER'],times:[0]}],
+   screen:[{},{image:'PLACEHOLDER'}],
+   motion:[{seconds:3},{frames:['PLACEHOLDER'],times:[0]}],
+   mark:[{},{frames:['PLACEHOLDER'],times:[0]}],
+   memory:[{action:'remember',note:'Prefer teal'},{}],
+  };
+  for (const [name,[args,response]] of Object.entries(ops)){
+    const store=sandbox(t);
+    let follow,seen=0;
+    const route={control(){},async request(){seen++;return response}};
+    const live=new Live(store,profile,{control:true,visual:true},route,()=>{},async(_,p,m,emit)=>{
+      if(m.text==='Follow up'){follow=m;emit('Followed.');return}
+      if(!m.history.length)return [{name,id:'sample',args}];
+      emit('Cobalt-82');
+    });
+    await live.handle({op:'turn',text:'What type of map is it?'});
+    await live.handle({op:'turn',text:'Follow up'});
+    const prior=follow.context.recent.at(-1);
+    assert.equal(prior.user,'What type of map is it?',name);
+    assert.equal(prior.answer,'Cobalt-82',name);
+    assert(!JSON.stringify(follow).includes('PLACEHOLDER'),name);
+    assert.equal(seen,name==='memory'?0:1,name);
+    if(name==='memory'){
+      assert.deepEqual(follow.context.preferences,['Prefer teal']);
+      live.handle({op:'forget',note:'Prefer teal'});
+      assert(!JSON.stringify(live.sessions.context()).includes('Cobalt-82'));
+    } else assert.equal(prior.observations[0].tool,name);
+  }
+});
+
+test('earlier receipts and ordinary words remain recoverable without persisting tool data',t=>{
+  const store=sandbox(t),s=new Sessions(store,profile);
+  s.record('Write a report','I can type this');
+  const observations=[{tool:'inspect',result:{data:'y'.repeat(25000)+'end-333'}}];
+  s.record('Look at that','A list',{observations,input:true});
+  const id=s.data.current;
+  assert.equal(s.context().recent.at(-1).receiptTurn,2);
+  let offset=0,value='';
+  do{
+    const r=s.receipt(2,offset);
+    value+=r.part;
+    offset=r.next;
+  }while(offset);
+  assert.deepEqual(JSON.parse(value),observations);
+  s.select(null);
+  assert.throws(()=>s.receipt(2));
+  assert.equal(s.select(id).answer,'A list');
+  const saved=new Sessions(store,profile);
+  assert.equal(saved.select(id).answer,'I can type this');
+  assert(!JSON.stringify(saved.data).includes('end-333'));
+  s.delete(id);
+  assert.throws(()=>s.select(id));
+});
+
+test('a failed observation can be explained but a failed write cannot be replayed',async t=>{
+  const {Problem}=require('../native/live/store.cjs');
+  for(const name of ['screen','inspect','keyboard']){
+    const ops=[],events=[];
+    let rounds=0;
+    const live=new Live(sandbox(t),profile,{control:true,visual:true},
+      {control(){},async request(r){ops.push(r.op);throw new Problem('Fixture unavailable');}},
+      (op,x)=>events.push([op,x]),async(_,p,packet,emit)=>{
+        rounds++;
+        if(!packet.history.length)return [{name,args:{},id:'a'},{name:'controls',args:{},id:'b'}];
+        assert.equal(packet.history[0][0].result.error,'Fixture unavailable');
+        assert.equal(packet.history[0][1].result.skipped,true);
+        emit('The read failed.');
+      });
+    await live.handle({op:'turn',text:'Check the app.'});
+    assert.deepEqual(ops,[name]);
+    assert.equal(rounds,name==='keyboard'?1:2);
+    assert.equal(live.sessions.turns.at(-1).status,name==='keyboard'?'failed':undefined);
+    if(name!=='keyboard')assert(events.some(([ev,v])=>ev==='reply' && v.text==='The read failed.'));
+  }
+});
+
+test('a tool returning after a session change cannot write stale receipts',async t=>{
+  let resolve;
+  const live=new Live(sandbox(t),profile,{control:true},
+    {control(){},request(){return new Promise(r=>{resolve=r})}},()=>{},
+    async()=>[{name:'open_app',args:{app:'Demo'},id:'a'}]);
+  const first=live.handle({op:'turn',text:'Show demo'});
+  await tick();
+  live.handle({op:'new'});
+  resolve({front:true,name:'Wrong chat'});
+  await first;
+  assert.deepEqual(live.sessions.context(),{preferences:[],recent:[],state:[]});
 });

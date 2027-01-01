@@ -5,7 +5,7 @@ const {randomBytes}=require('node:crypto');
 function trace(root,id,source) {
   const folder=path.join(root,'..','timings'),file=path.join(folder,'voice.jsonl');
   const start=performance.now(),trace_id=id.replaceAll('-','');
-  return (stage,operation,code)=>{
+  return (stage,operation,code,counts={})=>{
     try{
       if(!fs.existsSync(path.join(folder,'enabled')))return;
       const dir=fs.lstatSync(folder);
@@ -17,7 +17,7 @@ function trace(root,id,source) {
         if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o077))return;
         fs.writeSync(fd,JSON.stringify({eval_id:'pointdesk',trace_id,span_id:randomBytes(8).toString('hex'),
           at:new Date().toISOString(),ms:Math.round(performance.now()-start),source:source==='voice'?'voice':'typed',
-          stage,operation,code})+'\n');
+          stage,operation,code,turns:counts.turns,tools:counts.tools,round:counts.round})+'\n');
       } finally{fs.closeSync(fd);}
     }catch{} // Logging must never affect delivery.
   };

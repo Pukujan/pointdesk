@@ -14,7 +14,9 @@ const root=fs.mkdtempSync(p+'/speech-session-');
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 let n=0;
 async function run(i){
- const preset=i%2?'nano':'flash',id=Math.floor(i/2);
+ const only=process.env.PD_SESSION_PRESET;
+ assert(!only || ['nano','flash'].includes(only));
+ const preset=only || (i%2?'nano':'flash'),id=only?i:Math.floor(i/2);
  const store=new Store(root+'/'+i+'/assistant'),profile=models.apiProfile({preset});
  const label='Maple'+(4100+id),note='my project is '+label;
  const record={id,preset,started:Date.now(),verified:false,interrupted:false,received:0,completed:0,late:0};
@@ -64,6 +66,7 @@ async function run(i){
   live.handle({op:'new'});assert(!live.sessions.active);
   live.handle({op:'select',id:active});
   live.handle({op:'forget',note:savedNote});
+  assert(!live.sessions.summary().chats.some(c=>c.id!==active));
   live.handle({op:'delete',id:active});
   const persisted=new Sessions(store,profile);
   assert.deepEqual(persisted.data.notes,[]);assert.equal(persisted.data.chats.length,0);

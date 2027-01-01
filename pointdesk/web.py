@@ -193,7 +193,7 @@ class Target:
         self.expires = time.monotonic()+45
         self.route = route
         return dict(route=route,browser=self.browser,window=self.window,mode=self.mode,target=self.key,
-                    ticket=self.ticket,controls=controls,truncated=bool(reply.get("truncated")))
+                    title=self.title, ticket=self.ticket,controls=controls,truncated=bool(reply.get("truncated")))
 
     def verify_after_failure(self, data):
         # A transport disconnect cannot tell us whether a click was delivered.
@@ -228,6 +228,7 @@ class Target:
                 raise DeskError("Edit dispatched but the button transition was not verified. "
                                 "Check the draft. Do not repeat or submit.") from exc
         return dict(ok=True,input_sent=True,route=route,retained=reply.get("retained"),
+                    application_verified=reply.get("application_verified"),
                     button_enabled=bool(expect) or None,
                     note="Check app state before further actions. No submission is inferred from a field value.")
 

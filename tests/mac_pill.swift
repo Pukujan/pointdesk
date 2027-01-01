@@ -18,8 +18,8 @@ enum PillTest {
         pill.onOptions = { received.append("options") }
         pill.onHide = { received.append("hide") }
         let buttons = pill.subviews.compactMap { $0 as? NSButton }
-        precondition(buttons.count == 6)
-        for button in buttons {
+        precondition(buttons.count == 7 && buttons[6].isHidden)
+        for button in buttons.prefix(6) {
             precondition(pill.bounds.contains(button.frame))
             button.performClick(nil)
         }
@@ -36,6 +36,21 @@ enum PillTest {
             try image.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("pill\(index).png"))
         }
         let ready = AccessState(enabled: true, paused: false, sessions: [])
+        pill.onPermissions = { received.append("permissions") }
+        pill.update(ready, drawing:false, duration:10, controlMissing:true)
+        precondition(!buttons[6].isHidden)
+        buttons[6].performClick(nil)
+        precondition(received.last == "permissions")
+        if CommandLine.arguments.count == 2 {
+            let image = pill.bitmapImageRepForCachingDisplay(in: pill.bounds)!
+            pill.cacheDisplay(in: pill.bounds, to: image)
+            let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+            try image.representation(using:.png, properties:[:])!.write(to: folder.appendingPathComponent("fix-access.png"))
+        }
+        pill.update(ready, drawing:false, duration:10, replay:.recording, controlMissing:true)
+        precondition(buttons[6].isHidden)
+        pill.update(ready, drawing:false, duration:10)
+        precondition(buttons[6].isHidden)
         for (idx, phase) in [ReplayPhase.starting, .recording, .paused, .review].enumerated() {
             pill.update(ready, drawing: false, duration: 10, replay: phase, seconds: 123, microphone: idx == 1)
             precondition(buttons[2].isEnabled)

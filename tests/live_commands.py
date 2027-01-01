@@ -9,7 +9,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_spoken import voice
 from live_video import Omni
-from live_actions import plan
+from live_actions import TOOLS, tool_calls
 from live import Live
 from unittest.mock import Mock
 
@@ -41,7 +41,8 @@ def main():
             time.sleep(max(0, .52-preview))
             text = local.transcribe(dict(audio=pcm))
             local.preview = None
-            result = plan(text)
+            result = tool_calls(model.infer("You are PointDesk. Use functions for requested Mac actions.",
+                                            text, tools=TOOLS, limit=1024))
             total = .18+time.monotonic()-start
             hit = json.dumps(result,sort_keys=True).casefold() == json.dumps([goal],sort_keys=True).casefold()
             rows.append(dict(request=request, text=text, planned=result, correct=hit,

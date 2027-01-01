@@ -2,7 +2,7 @@ const {spawn} = require('node:child_process');
 const readline = require('node:readline');
 const path = require('node:path');
 const fs = require('node:fs');
-const {Store,Sessions,Problem,check,privateTurn}=require('./store.cjs');
+const {Store,Sessions,Problem,check}=require('./store.cjs');
 const oauth=require('./oauth.cjs');
 const models=require('./models.cjs');
 
@@ -152,9 +152,12 @@ class Live {
       cur.log('cancel',cur.operation,reason);
       cur.controller.abort();
       this.desk.control('cancel',cur.id);
-      const request=cur.reminder ? ' Previous request: '+cur.reminder : '';
-      this.sessions.scratch.push('Interrupted. Check any dispatched input before further work.'+request);
-      this.sessions.scratch=this.sessions.scratch.slice(-4);
+      if(cur.text && !cur.forgot && reason!=='disabled'){
+        const message='Interrupted. Check the outcome of any dispatched input before continuing.';
+        this.sessions.record(cur.text,message,{status:'interrupted',observations:cur.observations,remembered:cur.remembered});
+        this.sessions.scratch.push({interrupted:true,operation:cur.operation});
+        this.sessions.scratch=this.sessions.scratch.slice(-32);
+      }
     }
     if(show)this.emit('stopped',{text:'Stopped.'});
   }
@@ -174,11 +177,11 @@ class Live {
       this.cancel(false,'session');
       const s=this.sessions;
       if(r.op==='forget'){
-        s.data.notes=s.data.notes.filter(n=>n!==r.note);s.save();
+        if(s.data.notes.includes(r.note))s.note('forget',r.note);
       }else if(r.op==='delete'||r.op==='clear')s.delete(r.id || s.data.current);
       else s.select(r.op==='new'?null:r.id);
       this.desk.control('reset','');
-      this.emit('restore',s.active?.turns.at(-1)||{});
+      this.emit('restore',s.turns.at(-1)||{});
       this.summary();return;
     }
     check(r.op==='turn'&&typeof r.text==='string'&&r.text.trim(),'Enter a request.');
@@ -186,7 +189,7 @@ class Live {
     this.cancel(false,'next_turn');
     const id=randomUUID();
     const cur=this.cur={id,controller:new AbortController(),log:trace(this.store.root,id,r.source),
-      reminder:privateTurn(text)?null:text.slice(0,500)};
+      text,observations:[],remembered:[],transient:false};
     cur.log('start');
     this.emit('start',{text});
     return this.task(cur,text,r).catch(e=>{
@@ -194,12 +197,13 @@ class Live {
       cur.log('failure',cur.operation,e.name==='TimeoutError'?'timeout':cur.stage);
       const failure=cur.stage==='tool' && !(e instanceof Problem)
         ? 'Couldn’t confirm that action. Check the target before repeating input.' : issue(e);
+      if(!cur.forgot)this.sessions.record(text,failure,{status:'failed',observations:cur.observations,remembered:cur.remembered});
       this.emit('error',{text:failure});
     }).finally(()=>{
       if(this.cur===cur){this.cur=null;this.emit('done');this.summary();}
     });
   }
-  async task(cur,text,r){
+  async task(cur,text,r) {
     const {signal}=cur.controller;
     const ready=async()=>{
       while(cur.held)await delay(25,undefined,{signal});
@@ -207,34 +211,40 @@ class Live {
       check(this.enabled(),'PointDesk is off.');
     };
     const history=[], seen=new Set();
-    let frames,privateResult=false,front=r.app;
     const context=this.sessions.context();
     const tools=available(this.config);
-    const request=JSON.stringify({context,request:text,frontmost:this.config.control?front:undefined});
+    let front=r.app;
     for(;;){
       await ready();
       cur.stage='model';cur.operation=undefined;
-      cur.log('model_start');
+      cur.log('model_start',undefined,undefined,{turns:context.recent.length,tools:tools.length,round:history.length});
       this.emit('status',{text:'Thinking'});
       let reply='',shown='';
       cur.flush=()=>{
         if(this.cur!==cur || cur.held || reply===shown)return;
         this.emit('delta',{text:reply.slice(shown.length)});shown=reply;
       };
-      const calls=await this.generate(this.store,this.profile,{system:guide,text:request,history,tools,frames},
-        part=>{signal.throwIfAborted();reply+=part;cur.flush();},signal);
+      const calls=await this.generate(this.store,this.profile,{
+        system:guide,text,context,frontmost:this.config.control?front:undefined,history,tools},
+        part=>{
+          signal.throwIfAborted();
+          if(!reply)cur.log('first_delta');
+          reply+=part;cur.flush();
+        },signal);
       await ready();
       cur.log('model_end',undefined,calls?.length?'tools':'text');
       this.profile=this.store.read(models.profileId(this.profile),this.profile);
       if(!calls?.length){
         check(reply.trim(),'The model returned an empty response.');
-        this.sessions.record(text,reply.trim(),{input:privateResult});
+        // Keep the exchange in this Live session, but don't reinsert a
+        // preference into history in the same turn that removed it.
+        if(!cur.forgot) {
+          this.sessions.record(text,reply.trim(),{input:cur.transient,observations:cur.observations,remembered:cur.remembered});
+        }
         this.emit('reply',{text:reply.trim()});
         cur.log('complete');
         return;
       }
-      // Only structured provider events become tool calls. Plain model text is
-      // always just a reply. The desktop never receives the user's transcript.
       const group=[];
       for(const call of calls){
         check(tools.some(t=>t.name===call.name),'This tool isn’t enabled for this connection.');
@@ -248,28 +258,47 @@ class Live {
         cur.stage='tool';cur.operation=name;
         cur.log('tool_start',name);
         this.emit('status',{text:visual?'Looking':name==='inspect'?'Inspecting':'Acting'});
-        let result;
+        let result,frames;
         if(name==='memory'){
-          check(['remember','forget'].includes(args.action)&&typeof args.note==='string','Invalid memory action.');
-          result={answer:this.sessions.note(args.action,args.note)};
-          // Keep a saved preference in its own list. A second copy in recent
-          // conversation would keep bringing the note back after Forget.
-          privateResult=true;
-          cur.reminder=null;
+          try{
+            if(args.action==='recall')result=this.sessions.earlier(args.before);
+            else if(args.action==='receipt')result=this.sessions.receipt(args.turn,args.offset);
+            else{
+              check(['remember','forget'].includes(args.action)&&typeof args.note==='string','Invalid memory action.');
+              result={answer:this.sessions.note(args.action,args.note)};
+              if(args.action==='remember')cur.remembered.push(args.note);
+              else cur.forgot=true;
+              Object.assign(context,this.sessions.context());
+            }
+          }catch(error){
+            if(!(error instanceof Problem))throw error;
+            result={ok:false,error:error.message};
+          }
+          cur.transient=true;
         }else{
           const progress=t=>{if(this.cur===cur)this.emit('progress',{text:t});};
-          const outcome=await this.desk.request({id:cur.id,op:name,args,app:front},signal,progress);
-          await ready();
+          if(name!=='open_app')cur.transient=true;
+          let outcome;
+          try{
+            outcome=await this.desk.request({id:cur.id,op:name,args,app:front},signal,progress);
+            signal.throwIfAborted();
+          }catch(error){
+            signal.throwIfAborted();
+            // Observations cannot dispatch input. A failed read can inform a
+            // different approach. Never replay an uncertain write.
+            if(!(error instanceof Problem) || !(visual || name==='inspect' ||
+               (name==='browser' && ['controls','tabs'].includes(args.action))))throw error;
+            outcome={ok:false,input_sent:false,error:error.message};
+          }
           const {id,image,frames:pictures,...receipt}=outcome;
-          if(visual){
+          if(visual && receipt.ok!==false){
             frames=image?[image]:pictures;
-            check(frames?.length,'No image was available.');
-            privateResult=true;
+            if(!frames?.length)Object.assign(receipt,{ok:false,input_sent:false,error:'No image was available.'});
           }
           if(receipt.front && receipt.app)front=receipt.app;
           if(receipt.ok!==false && (name==='open_app' || name==='open_url')){
             const fact=name==='open_app'?receipt.name:new URL(args.url).hostname;
-            this.sessions.scratch=[...this.sessions.scratch.slice(-3),'Last opened: '+fact];
+            this.sessions.scratch.push('Last opened: '+fact);
           }
           if(name==='browser' && (receipt.target || args.target)){
             const target=receipt.target || args.target;
@@ -277,14 +306,25 @@ class Live {
             const remaining=this.sessions.scratch.filter(x=>x?.target!==target);
             if(!receipt.released)remaining.push({target,browser:receipt.browser || prior?.browser,
               mode:receipt.mode || prior?.mode});
-            this.sessions.scratch=remaining.slice(-4);
+            this.sessions.scratch=remaining;
           }
-          if(['keyboard','controls','browser','inspect','pointer','window','open_url'].includes(name))privateResult=true;
-          if(privateResult)cur.reminder=null;
+          this.sessions.scratch=this.sessions.scratch.slice(-32);
           result=receipt;
+          // Keep returned facts in this chat. Do not replay screenshots,
+          // keyboard values or raw function arguments on later turns.
+          cur.observations.push({tool:name,...(args.action?{action:args.action}:{}),result});
+          await ready();
         }
-        cur.log('tool_end',name,result.lookup?'lookup_miss':result.route==='playwright'?'playwright':result.route==='accessibility'?'accessibility':'ok');
-        group.push({...call,result});
+        cur.log('tool_end',name,result.lookup?'lookup_miss':result.ok===false?'failed':
+          result.route==='playwright'?'playwright':result.route==='accessibility'?'accessibility':'ok');
+        group.push({...call,result,...(frames?.length?{frames}:{})});
+        // Avoid executing the rest of a plan based on a failed observation.
+        // Resolve every ID in the batch so the model can reason from it.
+        if(result.ok===false){
+          for(const skipped of calls.slice(group.length))
+            group.push({...skipped,result:{ok:false,skipped:true,input_sent:false,reason:'An earlier tool failed.'}});
+          break;
+        }
       }
       history.push(group);
       this.emit('reply',{text:''});
@@ -311,7 +351,7 @@ function main(root){
       live=new Live(store,p,c,new Desktop(archive,c.control));
       send('ready',{name:p.model,plan:p.kind==='chatgpt'});
       live.summary();
-      if(live.sessions.active)send('restore',live.sessions.active.turns.at(-1));
+      if(live.sessions.turns.length)send('restore',live.sessions.turns.at(-1));
     }
   }catch(e){send('failed',{text:issue(e)});return;}
   input.on('line',async line=>{

@@ -7,6 +7,18 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     private let panel = FloatingPanel()
     private let live = LiveSession()
     private let setup = Setup()
+    private let permissions = PermissionWindow()
+    private var grants = MacGrants.current()
+    private var lastBusy: Bool?
+    private var busyForUpdate: Bool {
+        live.active || replay.phase != .off || replay.checking || drawing ||
+            setup.isPresented || permissions.isVisible
+    }
+    private func publishAccess() {
+        let busy = busyForUpdate
+        lastBusy = busy
+        grants.report(in: access.root.appendingPathComponent("health"), enabled: access.enabled, busy: busy)
+    }
     private let replay = ReplaySession()
     private let card = LiveCard()
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -21,6 +33,17 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     private var checkRequested = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        permissions.onCheck = { [weak self] latest in
+            guard let self else { return }
+            self.grants = latest
+            self.publishAccess()
+            self.refresh(force: true)
+        }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(refreshPermissions(_:)),
+            name: MacGrants.changed, object: nil, suspensionBehavior: .deliverImmediately)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(settingsClosed(_:)),
+            name:NSWorkspace.didDeactivateApplicationNotification, object:nil)
+        panel.pill.onPermissions = { [weak self] in self?.showPermissions() }
         let duration = UserDefaults.standard.integer(forKey: "trailSeconds")
         marker.duration = TimeInterval(duration)
         marker.onPenUp = { [weak self] ink, time in self?.replay.penUp(ink, at: time) }
@@ -105,7 +128,7 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             edit.addItem(withTitle: label, action: NSSelectorFromString(action), keyEquivalent: key)
         }
         NSApp.mainMenu = main
-        refresh()
+        permissions.refresh()
         showPill()
         panel.delegate = self
         let connected = !(state?.sessions.isEmpty ?? true)
@@ -161,6 +184,8 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             return item
         }
         _ = add(current.detail)
+        permissions.refresh()
+        _ = add("Mac Permissions…", #selector(showPermissions))
         if !live.active { _ = add("Set up PointDesk…",#selector(openSetup)) }
         for session in current.sessions {
             let row = add(session.name + " · " + session.mode)
@@ -287,6 +312,18 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         refresh(force: true)
     }
 
+    @objc private func showPermissions() { permissions.present() }
+
+    @objc private func settingsClosed(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == "com.apple.systempreferences" else { return }
+        permissions.refresh()
+    }
+
+    @objc private func refreshPermissions(_ note: Notification) {
+        permissions.refresh(manual: true)
+    }
+
     @objc private func recordingSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
@@ -396,6 +433,7 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         if !next.enabled && live.active { live.stop(); return }
         let previous = replay.elapsed
         replay.tick()
+        if state?.enabled != next.enabled || lastBusy != busyForUpdate { publishAccess() }
         if !force && next == state && previous == replay.elapsed { return }
         state = next
         let problem = next.enabled ? recordingIssue : nil
@@ -404,7 +442,8 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         panel.pill.update(next, drawing: drawing, duration: Int(marker.duration), error: issue ?? label,
                           liveStatus: live.active ? live.status : nil, replay: replay.phase,
                           seconds: replay.elapsed, microphone: replay.microphone,
-                          recordingIssue: problem, checking: replay.checking, checkResult: result)
+                          recordingIssue: problem, checking: replay.checking, checkResult: result,
+                          controlMissing: !grants.canControl)
         card.display(live, near: panel)
         let symbol = replay.phase == .recording ? "record.circle" : live.active ? "waveform" : drawing ? "pencil.tip" : (!next.enabled ? "pause.circle" :
             (!next.recent.isEmpty ? "record.circle.fill" : "cursorarrow.rays"))
@@ -447,6 +486,8 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         replay.discard()
         live.stop()
         timer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
         setup.dismiss()
         shortcuts?.stop()
         marker.setDrawing(false)

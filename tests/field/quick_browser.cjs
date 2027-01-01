@@ -29,8 +29,9 @@ async function exercise(){
   const url='http://127.0.0.1:'+httpd.address().port+form;
   const desk=new Desktop(resources+'/pointdesk.pyz',true);
   const invoke=desk.request.bind(desk);
-  let target,opened=false,edited=false,pressed=false,failed;
+  let target,opened=false,edited=false,pressed=false,failed,recalling=false,answer='';
   desk.request=async(r,...rest)=>{
+    if(recalling){failed='Unexpected tool during recall';assert.fail(failed)}
     console.log('request',r.op,r.args.action,Object.keys(r.args).sort().join(','),r.args.target===target?'same':'other');
     assert.equal(r.op,'browser');
     const a=r.args;
@@ -55,7 +56,7 @@ async function exercise(){
     return res;
   };
   const live=new Live(new Store(path.join(tmp,'assistant')),profile,{control:true,visual:true},desk,
-    (op,v)=>{if(op==='error')failed=v.text;});
+    (op,v)=>{if(op==='error')failed=v.text;if(op==='reply')answer=v.text;});
   const stop=setTimeout(()=>{failed='Timeout';live.cancel()},90000);
   try{
     await live.handle({op:'turn',source:'typed',text:'In a new background Agent Chrome tab, open '+url+
@@ -63,7 +64,12 @@ async function exercise(){
     if(failed)throw new Error(failed);
     await new Promise(r=>setTimeout(r,350));
     assert(pressed);assert.deepEqual(records,[label]);
-    console.log('PASS',preset,'one verified loopback receipt');
+    recalling=true;
+    answer='';
+    await live.handle({op:'turn',source:'typed',text:'From our conversation, what exact Reference did you enter? Reply only with the reference. Do not inspect or operate anything.'});
+    assert(!failed && answer.includes(label));
+    assert.deepEqual(records,[label]);
+    console.log('PASS',preset,'one verified loopback receipt and recall without another desktop request');
   } finally {
     console.log('verified form receipts',records.filter(x=>x===label).length);
     clearTimeout(stop);live.cancel(false);desk.close();httpd.close();

@@ -21,9 +21,18 @@ Start `python3 -IB tests/field/stage.py "$APP" proof` with `APP` pointing to a c
 
 - `node tests/field/target_view.cjs "$APP" window nano /tmp/pointdesk-receipt.jpg` asks the model to find the app, read the actual window and identify the result.
 - `node tests/field/target_view.cjs "$APP" tabs nano /tmp/pointdesk-maple.jpg` supplies two loopback pages in separate background tasks. Only a matching handle and the correct visual answer pass.
-- `node tests/field/quick_browser.cjs "$APP" nano` requires the model to operate a disposable form in the background and checks a single independent receipt.
+- `node tests/field/quick_browser.cjs "$APP" nano` requires the model to operate a disposable form in the background and checks a single independent receipt and asks the model to recall the entered value without using the desktop again.
 
 A proof run whose label starts with `window` captures a moving test window via ScreenCaptureKit. It deliberately avoids personal desktop pixels. It cannot verify a full-display grant. The speech in these movies is generated locally.
+
+With a fresh proof fixture running, use a unique label starting with `windowFlow` for the full sequence. This joins the window check to the Mac form, a spoken follow-up, stopping, reopening with the saved model and keyboard input. The fixture checks exactly one calculation. It rejects a new desktop request or outgoing image during follow-up. The movie exporter decodes both the clip and sampled images submitted to the model to check that red preceded green. Only generated images from this isolated worker are written.
+
+```sh
+python3 -IB tests/field/proof.py windowFlowSample nano "$APP" > .build/matrix/windowFlowSample.log 2>&1
+python3 -IB tests/field/movie.py windowFlowSample Nano-sample
+```
+
+Set `PD_SESSION_PRESET=nano` or `PD_SESSION_PRESET=flash` to restrict `conversation.cjs` to that provider. By default the two presets alternate.
 
 ## Reproducible inputs
 

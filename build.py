@@ -93,7 +93,7 @@ def build_mac(work, presets=None):
     (resources / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
     info = dict(CFBundleIdentifier="local.pointdesk.controls", CFBundleName="PointDesk",
                 CFBundleExecutable="PointDesk", CFBundlePackageType="APPL",
-                CFBundleVersion="0.6.7", CFBundleShortVersionString="0.6.7",
+                CFBundleVersion="0.6.9", CFBundleShortVersionString="0.6.9",
                 CFBundleIconFile="PointDesk.icns", LSMinimumSystemVersion="14.0",
                 NSMicrophoneUsageDescription="PointDesk uses your microphone only for Live or when you choose to record narration for agent review.",
                 NSHighResolutionCapable=True)
@@ -148,6 +148,10 @@ def main():
     root = Path(__file__).resolve().parent
     os.chdir(root)
     dist = (root / (opts.out or "dist")).resolve()
+    if sys.platform == "darwin":
+        installed = (Path.home() / "Applications/PointDesk.app").resolve()
+        if dist == installed.parent or dist == installed or installed in dist.parents:
+            parser.error("Build outside the installed app directory. Use update_mac.py to replace the running app.")
     dist.mkdir(parents=True, exist_ok=True)
     archive = dist / "pointdesk.pyz"
     with tempfile.TemporaryDirectory(dir=dist) as temp:

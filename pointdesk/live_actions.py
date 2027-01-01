@@ -1,4 +1,4 @@
-"""Actions requested by the speaker. The screen supplies targets, never a task."""
+"""Local model tools, response decoding and native dispatch."""
 import json
 import re
 import time
@@ -15,78 +15,68 @@ def key(text):
     return compact(text.casefold()).strip(' .!?,:;“”"')
 
 
-def parse_step(phrase):
-    clean = re.sub(r"^(?:(?:can|could|would) you |please |and )+", "", phrase.strip(), flags=re.I)
-    # Normalize command wording only. Keep dictated text and search strings exact.
-    word = key(clean)
-    if not word.startswith(("type ", "search ")):
-        word = re.sub(r"(?:,? (?:please|for me))+$", "", word)
-    if re.fullmatch(r"(?:open|create|start) (?:a )?new (tab|window)", word):
-        return dict(action="shortcut", key="new_"+word.split()[-1])
-    match = re.fullmatch(r"(?:scroll|page) (?:the page )?(up|down)(?: (a little|a bit|a lot|\d+)(?: lines?)?)?", word)
-    if match:
-        size = match[2] or ""
-        lines = int(size) if size.isdigit() else {"a lot": 14, "a little": 2, "a bit": 2}.get(size, 6)
-        return dict(action="scroll", lines=lines if match[1] == "down" else -lines)
-    m = re.fullmatch(r"(?:(double|right)[ -])?(?:click|tap)(?: on)?(?: (.+))?", word)
-    if m:
-        result = {"action": "click"}
-        if m[1] == "double":
-            result["count"] = 2
-        if m[1] == "right":
-            result["button"] = "right"
-        label = m[2] or ""
-        label = re.sub(r"^the | button$", "", label).strip('“”"')
-        if label not in ("", "here", "there", "it", "that", "this", "at the pointer", "at my cursor",
-                         "where i'm pointing", "where i am pointing", "that one", "this one"):
-            result["label"] = label
-        return result
-    search = clean.rstrip(" .?!")
-    m = (re.fullmatch(r"search(?: in)? brave(?: browser)?(?: for)? (.+)", search, re.I)
-         or re.fullmatch(r"search(?: for)? (.+?) (?:in|on) brave(?: browser)?", search, re.I))
-    if m:
-        return dict(action="search", app="com.brave.Browser", text=m[1].strip())
-    m = re.fullmatch(r"(?:open|launch|switch to|bring up|show me|show|bring) (?:the )?(.+?)"
-                     r"(?: (?:to (?:the )?)?(?:front|foreground))?", word)
-    if m:
-        name = re.sub(r"^(?:up )?(?:the )?", "", m[1])
-        name = re.sub(r" (?:app|application)$", "", name)
-        return dict(action="app", name=name)
-    m = re.fullmatch(r"(?:press|hit) (?:the )?(.+?)(?: key)?", word)
-    if m:
-        name = m[1]
-        chord = re.fullmatch(r"(?:command|control|cmd) ([a-z])", name)
-        if chord:
-            name = {"l": "address_bar", "t": "new_tab", "n": "new_window", "s": "save",
-                    "v": "paste", "c": "copy", "z": "undo", "a": "select_all",
-                    "f": "find"}.get(chord[1], name)
-        name = {"return": "enter", "esc": "escape"}.get(name, name)
-        name = name.replace(" arrow", "").replace(" ", "_")
-        if name in KEYS + SHORTCUTS:
-            return {"action": "key" if name in KEYS else "shortcut", "key": name}
-    m = re.fullmatch(r"type (.+)", clean, re.I)
-    if m:
-        return dict(action="type", text=m[1].strip('“”"'))
-    if word.replace(" ", "_") in ("new_tab", "new_window", "close_tab", "zoom_in", "zoom_out", "reload"):
-        return dict(action="shortcut", key=word.replace(" ", "_"))
-    return None
+def function(name, description, properties, required=()):
+    return dict(name=name, description=description, parameters=dict(
+        type="object", properties=properties, required=list(required), additionalProperties=False))
 
 
-def plan(text):
-    # Parse the entire instruction before sending any input. Never invent a
-    # follow-on action when the last requested step has already been sent.
-    # Keep a query containing words like "then" intact.
-    search = parse_step(text)
-    if search and search["action"] == "search":
-        return [search]
-    parts = re.split(r"(?:,?\s+(?:and\s+)?then\s+|,?\s+and\s+(?=(?:press|click|tap|scroll|open|hit)\b))",
-                     text.strip(), flags=re.I)
-    actions = [parse_step(s) for s in parts]
-    if all(actions):
-        return actions
-    if any(actions):
-        raise DeskError("I couldn't identify every step. Nothing was sent.")
-    return []
+TEXT = {"type": "string"}
+TOOLS = [
+    function("open_app", "Open or bring forward a Mac application.", {"name": TEXT}, ["name"]),
+    function("press_key", "Send a key or shortcut.", {"key": dict(type="string", enum=list(KEYS+SHORTCUTS))}, ["key"]),
+    function("scroll", "Signed lines. Positive scrolls down, negative scrolls up.",
+             {"lines": dict(type="integer", minimum=-20, maximum=20)}, ["lines"]),
+    function("click", "Click a named label. Omit label to click at the pointer.",
+             {"label": TEXT, "button": dict(type="string", enum=["left", "right"]),
+              "count": dict(type="integer", enum=[1, 2])}),
+    function("type_text", "Type the exact text into the active field.", {"text": TEXT}, ["text"]),
+    function("search_brave", "Search the web using Brave.", {"text": TEXT}, ["text"]),
+]
+# The local model emits tagged function calls (see its tokenizer template).
+# Decode that protocol only. A user's utterance and a prose reply are never commands.
+_CALL = re.compile(r"<tool_call>\s*<function=(\w+)>(.*?)</function>\s*</tool_call>", re.S)
+_PARAM = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.S)
+_INVALID = "The local model returned an incomplete action. No input sent."
+
+
+def tool_calls(output):
+    text = output.strip()
+    if "<tool_call>" not in text:
+        return []
+    actions = []
+    while text:
+        call = _CALL.match(text)
+        require(call, _INVALID)
+        name, body = call.groups()
+        schema = next((tool["parameters"] for tool in TOOLS if tool["name"] == name), None)
+        require(schema, _INVALID)
+        args = {}
+        body = body.strip()
+        while body:
+            field = _PARAM.match(body)
+            require(field, _INVALID)
+            k, value = field.groups()
+            prop = schema["properties"].get(k)
+            require(k not in args and prop and value and "<tool_call>" not in value, _INVALID)
+            if prop["type"] == "integer":
+                require(re.fullmatch(r"[+-]?[0-9]{1,2}", value), _INVALID)
+                value = int(value)
+                require(value and prop.get("minimum", value) <= value <= prop.get("maximum", value), _INVALID)
+            if "enum" in prop:
+                require(value in prop["enum"], _INVALID)
+            args[k] = value
+            body = body[field.end():].strip()
+        require(set(schema["required"]) <= args.keys(), _INVALID)
+        if name == "open_app":
+            actions.append(dict(action="app", name=key(args["name"])))
+        elif name == "press_key":
+            actions.append(dict(action="key" if args["key"] in KEYS else "shortcut", **args))
+        elif name == "search_brave":
+            actions.append(dict(action="search", app="com.brave.Browser", **args))
+        else:
+            actions.append(dict(action="type" if name == "type_text" else name, **args))
+        text = text[call.end():].strip()
+    return actions
 
 
 class AppLookupError(DeskError):

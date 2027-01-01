@@ -44,6 +44,8 @@ jobs:
           "$RUNNER_TEMP/access"
           xcrun swiftc -parse-as-library -swift-version 5 native/menu/Access.swift native/menu/Pill.swift tests/mac_pill.swift -o "$RUNNER_TEMP/pill"
           "$RUNNER_TEMP/pill"
+          xcrun swiftc -parse-as-library -swift-version 5 native/menu/Permissions.swift tests/mac_permissions.swift -o "$RUNNER_TEMP/permissions"
+          "$RUNNER_TEMP/permissions"
           xcrun swiftc -parse-as-library -swift-version 5 native/menu/Speech.swift tests/mac_speech.swift -o "$RUNNER_TEMP/speech"
           "$RUNNER_TEMP/speech"
           xcrun swiftc -parse-as-library -swift-version 5 native/menu/Access.swift native/menu/QuickInput.swift tests/mac_quick_keys.swift -o "$RUNNER_TEMP/keys"

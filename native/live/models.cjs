@@ -154,20 +154,33 @@ async function stream(res,emit,oauthMode,accept=undefined) {
   check(finished,incomplete);
   return complete();
 }
-async function generate(store,profile,{system,text,image,frames,tools=[],history=[]},emit,signal) {
+async function generate(store,profile,{system,text,image,frames,context,frontmost,tools=[],history=[]},emit,signal) {
   const liveSignal=deadline(signal);
   const p=await authorized(store,profile,liveSignal);
   const {url,headers}=await endpoint(p,liveSignal);
   const direct=p.kind==='chatgpt';
-  const pictures=frames ?? (image ? [image] : []);
-  check(Array.isArray(pictures) && pictures.length<=5 && pictures.every(x=>typeof x==='string' && x.length>0 && x.length<=8000000),
-    'The requested visual selection is unavailable.');
-  const content=pictures.length?[{type:direct?'input_text':'text',text},...pictures.map(x=>{
-    const url='data:image/jpeg;base64,'+x;
-    return direct?{type:'input_image',image_url:url}:{type:'image_url',image_url:{url}};
-  })]:text;
-  const user={role:'user',content};
-  const turns=[user];
+  function message(label,pictures) {
+    if(!pictures?.length)return {role:'user',content:label};
+    check(Array.isArray(pictures) && pictures.length<=8 &&
+      pictures.every(x=>typeof x==='string' && x.length>0 && x.length<=8000000),
+      'The requested visual selection is unavailable.');
+    return {role:'user',content:[{type:direct?'input_text':'text',text:label},...pictures.map(x=>{
+      const url='data:image/jpeg;base64,'+x;
+      return direct?{type:'input_image',image_url:url}:{type:'image_url',image_url:{url}};
+    })]};
+  }
+  const turns=[];
+  for (const turn of context?.recent || []) {
+    turns.push({role:'user',content:turn.user});
+    const notes=turn.observations?.length?'\nEarlier tool observations: '+JSON.stringify(
+      {observations:turn.observations,receiptTurn:turn.receiptTurn}):'';
+    const status=turn.status?'['+turn.status+'] ':'';
+    turns.push({role:'assistant',content:status+turn.answer+notes});
+  }
+  // Keep the current utterance separate from historical text and receipts.
+  const state=context?{preferences:context.preferences,state:context.state,before:context.before,frontmost}:null;
+  const metadata=state?'Context data: '+JSON.stringify(state)+'\nCurrent request:\n':'';
+  turns.push(message(metadata+text,frames ?? (image?[image]:[])));
   for(const group of history) {
     if(direct){
       for(const {id,name,args,result} of group){
@@ -180,11 +193,11 @@ async function generate(store,profile,{system,text,image,frames,tools=[],history
       }))});
       for(const {id,result} of group)turns.push({role:'tool',tool_call_id:id,content:JSON.stringify(result)});
     }
-  }
-  // A requested image belongs with the latest observation, after the tool result.
-  if(history.length && pictures.length){
-    user.content=text;
-    turns.push({role:'user',content:[{...content[0],text:'Visual result of the requested tool.'},...content.slice(1)]});
+    // Keep observations attached to their original tool rounds, including
+    // two visual calls in the same batch. Never attach them to the next task.
+    for(const item of group)if(item.frames?.length){
+      turns.push(message('Visual result of '+item.name+' ('+item.id+').',item.frames));
+    }
   }
   const body=direct ? {model:p.model,store:false,stream:true,instructions:system,input:turns}
     : {model:p.model,stream:true,messages:[{role:'system',content:system},...turns]};

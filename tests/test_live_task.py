@@ -18,6 +18,41 @@ class QuickTasks(TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    def test_screen_vision_only_preserves_exclusions_and_cannot_enable_input(self):
+        image = dict(app='org.example.lab', target='window', display='sample', x=0, y=0,
+                     width=2, height=2, mime='image/jpeg', data='/9j//9k=')
+        desk = live.Desktop(workspace=False)
+        desk.live = mock.Mock(side_effect=[{'capture':True}, image, {'capture':True}, image])
+        with mock.patch.object(desk.gate,'check_enabled'):
+            self.assertEqual(live.process(desk,dict(op='screen'),live.Interrupt())['image'],image['data'])
+            self.assertFalse(desk.has_input)
+            self.assertIsNone(desk.last_frame)
+            desk.excluded.add(image['app'])
+            with self.assertRaisesRegex(DeskError,'excluded'):
+                live.process(desk,dict(op='screen'),live.Interrupt())
+            with self.assertRaisesRegex(DeskError,'off'):
+                live.process(desk,self.req,live.Interrupt())
+
+    def test_batch_keypad_and_scoped_labels(self):
+        with mock.patch.object(live.workspace,'perform',return_value=[{'text':'{"ok":true,"pressed":2}'}]) as perform:
+            data=dict(app='Lab',window='fixture',labels=['8','8'])
+            r=live.process(self.desk,dict(op='controls',args=data),live.Interrupt())
+            self.assertEqual(r['pressed'],2)
+            self.assertEqual(perform.call_args.args[1]['action'],'press_sequence')
+            with self.assertRaises(DeskError):
+                live.process(self.desk,dict(op='controls',args=dict(data,steps=self.steps)),live.Interrupt())
+            self.assertEqual(perform.call_count,1)
+            self.steps[0]['scope']='web'
+            live.process(self.desk,self.req,live.Interrupt())
+            self.assertEqual(perform.call_args_list[1].args[1]['scope'],'web')
+
+    def test_motion_timestamps_and_mark_history_reach_replay(self):
+        parts=[{'text':'{"state":"recording","times":[3]}'},{'data':'jpeg'}]
+        with mock.patch.object(live.replay,'read',return_value=parts) as read:
+            for op,query in [('motion',dict(seconds=2,count=8,anchor='speech',back=1)),('mark',dict(back=2))]:
+                live.process(self.desk,dict(op=op,args=query),live.Interrupt())
+                read.assert_called_with(self.desk,dict(mode=op,**query))
+
     def test_model_selects_background_scope_without_using_the_display(self):
         window = {"app":"org.example.lab","window":"fixture"}
         tab = {"target":"maple","seconds":2}
@@ -42,9 +77,11 @@ class QuickTasks(TestCase):
         self.desk.live.assert_not_called()
 
     def test_controls_follow_structured_calls_without_proposals(self):
-        with mock.patch.object(live.workspace,"perform") as send:
+        with mock.patch.object(live.workspace,"perform",return_value=[{"text":'{"ok":true}'}]) as send:
             out = live.process(self.desk,self.req,live.Interrupt())
             self.assertEqual(out["accepted"],3)
+            self.assertEqual([item["label"] for item in out["receipts"]], [s["label"] for s in self.steps])
+            self.assertTrue(all(item["result"]["ok"] for item in out["receipts"]))
             self.assertEqual([c.args[1] for c in send.call_args_list],
                 [dict(step,app="org.example.lab",window="fixture") for step in self.steps])
 
@@ -65,13 +102,13 @@ class QuickTasks(TestCase):
 
     def test_cancellation_stops_remaining_input(self):
         interrupt = live.Interrupt()
-        with mock.patch.object(live.workspace,"perform") as send:
+        with mock.patch.object(live.workspace,"perform",return_value=[{"text":'{"ok":true}'}]) as send:
             with self.assertRaisesRegex(DeskError,"Interrupted"):
                 live.process(self.desk,self.req,interrupt,lambda *_:interrupt.cancel())
             self.assertEqual(send.call_count,1)
 
     def test_unknown_result_never_retries(self):
-        with mock.patch.object(live.workspace,"perform",side_effect=[None,DeskError("unknown")]) as send:
+        with mock.patch.object(live.workspace,"perform",side_effect=[[{"text":'{"ok":true}'}],DeskError("unknown")]) as send:
             with self.assertRaisesRegex(DeskError,"1 of 3 confirmed"):
                 live.process(self.desk,self.req,live.Interrupt())
             self.assertEqual(send.call_count,2)

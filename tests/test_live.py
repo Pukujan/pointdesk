@@ -22,11 +22,19 @@ def view(**kwargs):
     return dict(base, **kwargs)
 
 
+def output(fn, **args):
+    fields = "".join(f"<parameter={k}>\n{v}\n</parameter>\n" for k,v in args.items())
+    return f"<tool_call>\n<function={fn}>\n{fields}</function>\n</tool_call>"
+
+
 class LiveTest(TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.calls = []
+        renderer = mock.patch("live.image",return_value="test frame")
+        renderer.start()
+        self.addCleanup(renderer.stop)
         self.clock = 0
         self.frame = view()
         def invoke(data):
@@ -62,13 +70,15 @@ class LiveTest(TestCase):
         self.assertFalse(self.worker.frames)
 
     @mock.patch("live.video", return_value="eight frames")
-    def test_temporal_question_needs_video(self, render):
-        with self.assertRaises(DeskError):
-            self.worker.handle(dict(op="turn", text="What just changed?"))
+    def test_temporal_question_keeps_history_and_available_media(self, render):
+        self.worker.handle(dict(op="turn", text="What just changed?"))
+        self.assertEqual(self.brain.infer.call_args.kwargs["images"], ["test frame"])
         for _ in range(8):
             self.worker.sample()
             self.clock += 0.5
-        self.worker.handle(dict(op="turn", text="Which tab lit up first?"))
+        self.worker.handle(dict(op="turn", text="Which tab lit up first, red or green?"))
+        self.assertIn("What just changed?",self.brain.infer.call_args.args[0])
+        self.assertIn("red or green",self.brain.infer.call_args.args[1])
         self.assertEqual(self.brain.infer.call_args.kwargs["video"], "eight frames")
         self.assertEqual(len(render.call_args.args[0]), 8)
         self.assertFalse(self.worker.frames)
@@ -78,20 +88,22 @@ class LiveTest(TestCase):
     def test_model_replies_are_never_actions(self, _):
         for _ in range(8):
             self.worker.handle(dict(op="turn", text="What do you see?"))
-        self.assertEqual(len(self.worker.history), 5)
+        self.assertEqual(len(self.worker.history), 8)
         self.assertTrue(all(r["op"] == "capture" for r in self.calls))
         self.worker.handle(dict(op="turn", text="Clear conversation."))
         self.assertFalse(self.worker.history)
 
-    def test_speech_direct_path_reuses_no_action_token(self):
+    def test_speech_reaches_model_before_any_action(self):
+        self.brain.infer.return_value = output("scroll",lines=2)
         self.worker.handle(dict(op="turn", audio="AAA=", voice="us-f"))
         self.assertEqual(self.calls[-1]["lines"], 2)
         self.assertIsNone(self.desk.pending)
-        self.brain.infer.assert_not_called()
+        self.assertEqual(self.brain.infer.call_args.args[1],"Scroll down a little.")
         self.send.assert_any_call("speech", audio="UklGRg==")
         self.assertEqual([c["op"] for c in self.calls], ["capture", "capture", "act"])
 
     def test_preview_transcribes_only_and_is_bound_to_exact_audio(self):
+        self.brain.infer.return_value = output("scroll",lines=2)
         self.worker.handle(dict(op="preview", audio="AAA="))
         self.assertEqual(self.calls, [])
         self.send.assert_not_called()
@@ -104,6 +116,7 @@ class LiveTest(TestCase):
         self.assertEqual(sum(c["op"]=="act" for c in self.calls), 2)
 
     def test_pointing_window_change_after_asr(self):
+        self.brain.infer.return_value = output("click")
         self.worker.sample()
         self.frame = view(target="changed")
         with self.assertRaisesRegex(DeskError, "window changed"):
@@ -112,7 +125,8 @@ class LiveTest(TestCase):
         self.assertFalse(any(c["op"] == "act" for c in self.calls))
 
     def test_multistep_rechecks_each_target(self):
-        actions = live_actions.plan("Click the Save button, then press Enter, then scroll down.")
+        actions = live_actions.tool_calls(output("click",label="save")+output("press_key",key="enter")
+                                           +output("scroll",lines=6))
         self.assertEqual(len(actions), 3)
         live_actions.execute(self.desk, actions, lambda: None, initial=self.frame, wait=lambda _: None)
         self.assertEqual([c["op"] for c in self.calls],
@@ -121,7 +135,7 @@ class LiveTest(TestCase):
         self.assertEqual(self.calls[2]["x"], 98)
         self.assertIsNone(self.desk.pending)
         with self.assertRaises(DeskError):
-            live_actions.plan("Click OK then do something vague.")
+            live_actions.tool_calls(output("click",label="OK")+output("scroll",lines="unknown"))
 
     def test_project_only_on_explicit_handoff(self):
         with mock.patch.object(self.worker.coding, "start") as start:
@@ -145,12 +159,22 @@ class LiveTest(TestCase):
         self.assertEqual(job.threads, {"/chosen": "123"})
         self.send.assert_called_with("coding", text="Done.", busy=False)
 
-    def test_voice_switch(self):
+    def test_model_selects_actions_and_never_executes_plain_text(self):
         self.worker.handle(dict(op="turn", text="Show me Brave browser."))
+        self.assertEqual([r["op"] for r in self.calls],["capture"])
+        self.brain.infer.return_value = output("open_app",name="Brave")
+        self.worker.handle(dict(op="turn", text="Would you bring that up?"))
+        self.assertIn("Show me Brave browser.",self.brain.infer.call_args.args[0])
         self.assertEqual(self.calls[-1], dict(op="workspace", action="activate", app="com.brave.Browser"))
-        self.assertEqual(live_actions.plan("Press Command L."), [dict(action="shortcut", key="address_bar")])
-        self.assertEqual(live_actions.plan("Press L."), [])
-        self.assertEqual(live_actions.plan("Type Hello world"), [dict(action="type", text="Hello world")])
+        self.assertEqual(live_actions.tool_calls(output("press_key",key="address_bar")),
+                         [dict(action="shortcut", key="address_bar")])
+        literal="Hello world and then press enter"
+        self.assertEqual(live_actions.tool_calls(output("type_text",text=literal)),
+                         [dict(action="type", text=literal)])
+        for malformed in [output("click") + "trailer",output("unknown"),output("click",count=0),
+                          output("press_key",key="bad"),output("scroll",lines=25),output("open_app")]:
+            with self.assertRaises(DeskError):
+                live_actions.tool_calls(malformed)
 
     def test_no_input_after_stop(self):
         self.worker.sample()
@@ -179,27 +203,27 @@ class LiveTest(TestCase):
         with mock.patch.object(workspace, "WRITE", workspace.WRITE + ("search",)):
             schema = Server(self.desk).tools["workspace_action"]
             self.assertIn("search", schema["inputSchema"]["properties"]["action"]["enum"])
-            for request in ("Search Brave for iPhone 15.", "Search for iPhone 15 in Brave.",
-                            "Search in Brave Browser for iPhone 15"):
-                actions = live_actions.plan(request)
-                self.assertEqual(len(actions), 1)
-                live_actions.execute(self.desk, actions, self.desk.gate.check_enabled)
-                self.assertEqual(self.calls.pop(), {"op":"workspace","action":"search","app":"com.brave.Browser",
-                                                     "text":"iPhone 15","background":False})
+            actions = live_actions.tool_calls(output("search_brave",text="iPhone 15"))
+            self.assertEqual(len(actions), 1)
+            live_actions.execute(self.desk, actions, self.desk.gate.check_enabled)
+            self.assertEqual(self.calls.pop(), {"op":"workspace","action":"search","app":"com.brave.Browser",
+                                                 "text":"iPhone 15","background":False})
             self.assertFalse(self.calls)
             with self.assertRaises(DeskError):
                 workspace.perform(self.desk, dict(action="search", app="com.brave.Browser", text="  "))
 
     def test_query_only_in_active_brave_and_no_guess_for_wrong_browser(self):
         with mock.patch.object(workspace, "WRITE", workspace.WRITE + ("search",)):
+            self.brain.infer.return_value = output("search_brave",text="iPhone 15")
             self.worker.handle(dict(op="turn", text="Search for iPhone 15."))
+            self.brain.infer.return_value = "Which browser?"
             self.assertEqual(self.calls[-1]["action"], "search")
             self.frame = view(app="com.example.Editor")
             self.calls.clear()
             for command in ("Search for iPhone 15.", "Search grade for iPhone 15."):
                 self.worker.handle(dict(op="turn", text=command))
             self.assertTrue(all(x["op"] == "capture" for x in self.calls))
-            self.brain.infer.assert_not_called()
+            self.assertEqual(self.brain.infer.call_count,3)
 
     def test_unsupported_field_is_still_rejected(self):
         with self.assertRaises(DeskError):
