@@ -46,6 +46,8 @@ jobs:
           "$RUNNER_TEMP/pill"
           xcrun swiftc -parse-as-library -swift-version 5 native/menu/Speech.swift tests/mac_speech.swift -o "$RUNNER_TEMP/speech"
           "$RUNNER_TEMP/speech"
+          xcrun swiftc -parse-as-library -swift-version 5 native/menu/Access.swift native/menu/QuickInput.swift tests/mac_quick_keys.swift -o "$RUNNER_TEMP/keys"
+          "$RUNNER_TEMP/keys"
           node --test tests/quick_tasks.test.cjs
           xcrun swiftc -parse-as-library -swift-version 5 tests/mac_setup.swift -o "$RUNNER_TEMP/setup-preview"
           mkdir -p "$RUNNER_TEMP/setup-screens"
