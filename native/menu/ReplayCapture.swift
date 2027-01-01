@@ -118,6 +118,8 @@ final class ReplaySession {
     private var stream: SCStream?
     private var mic: MicStream?
     private var choice: DisplayChoice?
+    private var manualDisplay = false
+    private var sharedDisplay: SCContentFilter?
     private var displayID: CGDirectDisplayID?
     private var generation = UUID()
     private(set) var phase: ReplayPhase = .off
@@ -126,9 +128,10 @@ final class ReplaySession {
     var changed: (() -> Void)?
     var problem: ((String) -> Void)?
 
-    func start(microphone: Bool) {
+    func start(microphone: Bool, chooseDisplay: Bool = false) {
         guard phase == .off, access.enabled else { return }
         self.microphone = microphone
+        manualDisplay = chooseDisplay
         displayID = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
             .flatMap(Self.id)
         begin()
@@ -165,8 +168,16 @@ final class ReplaySession {
     }
 
     private func selectedDisplay(_ token: UUID) async throws -> SCContentFilter {
-        if CGPreflightScreenCaptureAccess(),
-           let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
+        // Record is always the pointer display. Only a separate, explicit
+        // one-time sharing command may present a content picker. Let the
+        // actual ScreenCaptureKit request determine access to this app.
+        if !manualDisplay {
+            let content: SCShareableContent
+            do {
+                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            } catch {
+                throw ReplayFailure("macOS couldn’t provide the display. Check PointDesk in System Settings → Privacy & Security → Screen & System Audio Recording. For a single session, use Share a Display Once in the PointDesk menu.")
+            }
             try check(token)
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw ReplayFailure("The selected display is unavailable.")
@@ -177,8 +188,7 @@ final class ReplaySession {
             }
             return SCContentFilter(display: display, excludingWindows: controls)
         }
-        // An updated, locally signed app may no longer match an older TCC grant.
-        // Ask for this display only, with Apple's own share sheet, on Record.
+        if let sharedDisplay { return sharedDisplay }
         try check(token)
         let chooser = DisplayChoice()
         choice = chooser
@@ -199,6 +209,7 @@ final class ReplaySession {
                 throw ReplayFailure("Couldn’t match this screen to the pointer display. Check Screen Recording in System Settings.")
             }
         }
+        sharedDisplay = filter
         return filter
     }
 
@@ -274,8 +285,6 @@ final class ReplaySession {
         capture = nil
         stream?.stopCapture(completionHandler: nil)
         stream = nil
-        choice?.close()
-        choice = nil
         output?.finish()
     }
 
@@ -283,6 +292,7 @@ final class ReplaySession {
         guard phase == .recording || (phase == .paused && finish) else { return }
         disconnect()
         store?.pause(finish: finish)
+        if finish { releaseChoice() }
         phase = finish ? .review : .paused
         changed?()
     }
@@ -295,9 +305,17 @@ final class ReplaySession {
         else { elapsed = Int(current.elapsed) }
     }
 
+    private func releaseChoice() {
+        choice?.close()
+        choice = nil
+        sharedDisplay = nil
+        manualDisplay = false
+    }
+
     func discard() {
         guard phase != .off else { return }
         disconnect()
+        releaseChoice()
         bridge?.stop()
         bridge = nil
         store = nil

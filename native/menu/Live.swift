@@ -164,8 +164,8 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
     private(set) var quick = false
     private(set) var modelName = ""
     private(set) var usesPlan = false
-    private(set) var review = ""
-    private(set) var pendingAction: String? { didSet { if pendingAction==nil {review=""} } }
+
+
     private(set) var sessions: [[String:Any]] = []
     private(set) var memories: [String] = []
     private(set) var currentSession: String?
@@ -234,26 +234,18 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
         invalidateAudio()
         pipe?.send(["op":"cancel"])
         busy=false
-        pendingAction=nil
         setStatus("Stopped")
-    }
-    func approve() {
-        guard let id=pendingAction, status == "Review", !holding, !busy else {return}
-        pendingAction=nil
-        pipe?.send(["op":"approve","id":id,"app":frontApp])
     }
     func history(_ op:String, id:String="") {
         invalidateAudio()
-        pendingAction=nil
         pipe?.send(["op":op,"id":id,"note":id])
     }
-    private func quickText(_ text:String, app:String) {
+    private func quickText(_ text:String, app:String, source:String = "typed") {
         guard Access.shared.enabled, ready else {return}
-        pendingAction=nil
         notice=""
         busy=true
         setStatus("Thinking")
-        pipe?.send(["op":"turn","app":app,"text":text])
+        pipe?.send(["op":"turn","app":app,"text":text,"source":source])
     }
     // Audio remains live while the provider is thinking, streaming or acting.
     // Hold input on onset. Only a final transcript can start another task.
@@ -268,7 +260,7 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
                 recognition=nil
                 preview=nil
                 hearingApp=frontApp
-                holding=busy || pendingAction != nil
+                holding=busy
                 if holding { pipe?.send(["op":"hold"]) }
                 setStatus("Hearing")
             case .preview(let pcm):
@@ -277,7 +269,6 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
                 recognition=Task {try await LocalSpeech.transcribe(pcm)}
             case .turn(let pcm):
                 let current=utterance
-                let brief = !gate.sustained
                 let task:Task<String,Error>
                 if let recognition,preview==pcm {task=recognition}
                 else {task=Task {try await LocalSpeech.transcribe(pcm)}}
@@ -287,22 +278,17 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
                     guard let self,current == self.utterance,self.quick else {return}
                     self.recognition=nil
                     self.preview=nil
-                    if self.holding && brief && LocalSpeech.acknowledgement(text) {
-                        self.pipe?.send(["op":"resume"])
-                        self.setStatus(self.pendingAction != nil ? "Review" : (self.busy ? "Working" : "Listening"))
-                    } else if text.isEmpty {
-                        self.interrupt()
-                        self.notice="I couldn’t hear that clearly. Please try again."
+                    if text.isEmpty {
+                        if self.holding { self.pipe?.send(["op":"cancel","unheard":true]) }
+                        self.busy=false
+                        self.setStatus("Listening")
+                        self.notice="I couldn’t hear that clearly."
                         self.changed?()
-                    } else {self.quickText(text,app:self.hearingApp)}
+                    } else {self.quickText(text,app:self.hearingApp,source:"voice")}
                     self.holding=false
                 }
             case .discard: break
             }
-        }
-        if holding && gate.sustained {
-            holding=false
-            pipe?.send(["op":"cancel"])
         }
     }
     private func quickEvent(_ event:[String:Any], _ text:String) {
@@ -334,15 +320,11 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
         case "delta":reply+=text;status="Replying"
         case "reply":reply=text
         case "progress":reply=text;status="Acting"
-        case "proposal":
-            review=event["review"] as? String ?? ""
-            pendingAction=event["id"] as? String
-            reply=review.isEmpty ? "Run this command? " + text : text
-        case "error":notice=text;pendingAction=nil
+        case "error":notice=text
         case "done":
             busy=false
-            status=pendingAction != nil ? "Review" : (micOn ? "Listening" : "Ready")
-        case "stopped":busy=false;pendingAction=nil;notice=text;status="Stopped"
+            status=micOn ? "Listening" : "Ready"
+        case "stopped":busy=false;notice=text;status="Stopped"
         case "failed":fail(text);return
         case "exit":fail("Quick tasks disconnected. Reopen setup to check your connection.");return
         default:return
@@ -437,7 +419,6 @@ final class LiveSession: NSObject, AVAudioPlayerDelegate {
         currentSession=nil
         memories=[]
         sessions=[]
-        pendingAction=nil
         active = false
         ready = false
         accepting = false

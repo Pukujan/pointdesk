@@ -42,7 +42,7 @@ def build_mac(work, presets=None):
     (resources / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
     info = dict(CFBundleIdentifier="local.pointdesk.controls", CFBundleName="PointDesk",
                 CFBundleExecutable="PointDesk", CFBundlePackageType="APPL",
-                CFBundleVersion="0.6.3", CFBundleShortVersionString="0.6.3",
+                CFBundleVersion="0.6.5", CFBundleShortVersionString="0.6.5",
                 CFBundleIconFile="PointDesk.icns", LSMinimumSystemVersion="14.0",
                 NSMicrophoneUsageDescription="PointDesk uses your microphone only for Live or when you choose to record narration for agent review.",
                 NSHighResolutionCapable=True)

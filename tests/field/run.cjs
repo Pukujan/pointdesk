@@ -11,7 +11,7 @@ while(fs.existsSync(p+'/maintenance')){
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,250);
 }
 const root=read(p+'/target'),bin=root+'/bin',id='org.pointdesk.installer-sample.'+path.basename(root);
-const {Store}=require(bin+'/live/store.cjs'),models=require(bin+'/live/models.cjs');
+const {Store,Problem}=require(bin+'/live/store.cjs'),models=require(bin+'/live/models.cjs');
 const {Live,Desktop,setup}=require(bin+'/live/worker.cjs');
 const [run,section,limit,mode='all']=process.argv.slice(2);
 const dir=p+'/'+section,log=p+'/'+run+'.jsonl';
@@ -50,25 +50,33 @@ async function exercise({preset,input,view,row},index){
  await setup(store,{op:'save',id:account,control:true,visual:true},AbortSignal.timeout(2000));
  const expected=[['set','Boxes',String(row.a)],['set','Units',String(row.b)],['press','Calculate']];
  const first=(view==='motion'?row.reverse:row.red)?'red':'green',last=first==='red'?'green':'red';
+ let dispatched=false, calls=0;
  const desk={
    control(){},
    request:async(req,signal,progress)=>{
     assert(safe(),'access or focus');
+    if(++calls>10)throw new Problem('test tool budget');
     if(['motion','screen','mark'].includes(req.op)){
-      assert.equal(req.op,view); const frame=frames[view];
+      if(req.op!==view)throw new Problem('outside test scope: '+req.op);
+      const frame=frames[view];
       if(view==='motion')return {frames:[frame[first],frame[first],frame[last],frame[last]],times:[0,1,2,3]};
       return view==='mark'?{frames:[frame[first]],times:[0]}:{image:frame[first]};
     }
-    if(req.op==='command'){
-      if(req.text===question)assert(/^what (color|changed)\b/i.test(req.text));
-      else assert(/^in dispatch lab\b/i.test(req.text));
+    if(req.op==='inspect'){
       return serialized(async()=>{
         assert(safe(),'Fixture unavailable');
         return reader.request(req,signal,progress);
       });
     }
-    assert.equal(req.op,'workflow');
-    assert.equal(req.target.app,id); assert.deepEqual(req.steps,expected);
+    // Test oracle only. The injected desktop can reach a single fresh test
+    // application. No native input on unknown, repeated or off-target calls.
+    if(req.op!=='controls' || dispatched ||
+       !['dispatch lab',id].includes(req.args.app?.toLowerCase()) ||
+       !Array.isArray(req.args.steps))throw new Problem('outside test scope: '+req.op);
+    const actions=req.args.steps.map(step=>step.action==='press'?['press',step.label]:
+      [step.action==='set_text'?'set':step.action,step.label,step.text]);
+    if(JSON.stringify(actions)!==JSON.stringify(expected))throw new Problem('different field values, labels or step order');
+    dispatched=true;
     const queued=Date.now();
     return writes.run(async(wait)=>{
       assert(safe(),'Fixture unavailable');
@@ -102,27 +110,22 @@ async function exercise({preset,input,view,row},index){
     if(event==='done')finish();
  },async(...args)=>{
    s.calls++;s.images+=args[2].frames?.length||0;
-   let bytes='',callback=args[3];
-   args[3]=t=>{bytes+=t;callback(t)};
-   await models.generate(...args);s.completed++;
-   if(!args[2].frames && run.startsWith("probe"))s.trace=bytes.slice(0,160);
+   const toolCalls=await models.generate(...args);s.completed++;
+   return toolCalls;
  });
  const question=view==='none'?null:input==='voice'?say(view):visual[view];
  try{
    if(question){
-    const value=await send({op:'turn',text:question,app:id});
+    const value=await send({op:'turn',source:input,text:question,app:id});
     s.visual=s.images>0 && (view==='motion'?new RegExp(first+'[\\s\\S]*'+last,'i'):new RegExp(first,'i')).test(value);
     s.visualReply=value.slice(0,92);
    }
    const text=input==='voice'?say(String(row.index)):row.text;
-   await send({op:'turn',text,app:id});
-   if(!live.proposal || JSON.stringify(live.proposal.steps)!==JSON.stringify(expected)){
-     s.plan=live.proposal?.steps;s.error='review mismatch';return;
-   }
-   await send({op:'approve',id:live.proposal.id,app:id});
+   await send({op:'turn',source:input,text,app:id});
+   if(!s.verified)s.error='no verified application receipt';
  }catch(e){
    s.error=e.message.slice(0,128);
-   if(e.code==='ERR_ASSERTION'||/exactly one matching window|No unique matching app|outcome unknown|disconnected|timed out.*input/i.test(s.error))unavailable=true;
+   if(e.code==='ERR_ASSERTION'||/outcome unknown|disconnected|timed out.*input/i.test(s.error))unavailable=true;
  }
  finally{
    clearTimeout(timeout);live.cancel(false);

@@ -89,13 +89,18 @@ def plan(text):
     return []
 
 
+class AppLookupError(DeskError):
+    """No application was resolved. No input has been dispatched."""
+
+
 def app_target(desk, name):
     alias = {"brave": "brave browser", "chrome": "google chrome",
              "settings": "system settings", "vs code": "visual studio code"}
     wanted = alias.get(name, name)
     apps = json.loads(workspace.inspect(desk, {"action": "list", "query": wanted})[0]["text"])["apps"]
     matches = [a for a in apps if key(a["name"]) in (wanted, name) or key(a["app"]) == wanted]
-    require(len(matches) == 1, "I couldn't identify that app. Use its full name.")
+    if len(matches) != 1:
+        raise AppLookupError("I couldn't identify that app. Use its full name.")
     return matches[0]
 
 

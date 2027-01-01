@@ -56,7 +56,8 @@ async function operate(page, r, permitted = () => true) {
         if (controls.length > 128) break;
       }
     }
-    return await matches() ? {doc, controls:controls.slice(0,128),truncated:controls.length>128} : refuse('changed');
+    const title=page.title ? (await page.title()).slice(0,180) : '';
+    return await matches() ? {doc, title, controls:controls.slice(0,128),truncated:controls.length>128} : refuse('changed');
   }
   if (!['press','set_text','enter'].includes(r.action) || !r.doc || !r.label || protectedName(r.label))
     return refuse('protected');

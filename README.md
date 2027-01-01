@@ -23,8 +23,8 @@ Press the waveform to start voice. If you already have connections and haven't c
 Quick Tasks requires Node.js 20.11 or newer. Voice also uses macOS 26 with English (US) speech recognition installed. Speech stays on the Mac for transcription. The selected model receives question text, relevant chat context and any requested visual context. The microphone and any screen recording are separate choices.
 
 - Say “Remember that my project is Maple”, start a new chat and ask what your project is. Use Sessions to reopen a chat, Delete Current Chat to remove it and Memory to forget individual notes. The last six saved turns and up to 30 explicit notes supply context. Each connection keeps up to 50 chats of 50 turns. The current task also has temporary progress notes that clear when you change chats.
-- For a background task, name the app and its controls. For example, “In Dispatch Lab, set Boxes to 12, Units to 8, then press Calculate.” This example requires the disposable test app. PointDesk checks for a single window and unique controls, shares the task and relevant labels with the provider when planning is needed, and displays up to 24 proposed actions. Check values and capitalization before choosing **Run**. A successfully pressed button alone cannot confirm the final result.
-- Enabling Mac actions also allows direct commands like “Open Calculator” to run immediately. Say “Stop”, press **Stop** or type a new request to interrupt. Already dispatched input can still finish. Background browser tasks need the MCP browser tools and a verified tab connection.
+- Speak naturally or type a request. The model gets the transcript and recent context, chooses the enabled tools and receives their results. When Mac actions are enabled, it can open apps and websites, use the keyboard in the foreground, inspect windows, edit named fields and press buttons. Press **Stop** or give a new request to interrupt. Input already delivered can still take effect.
+- For background work, describe the task. The model can find the right window or connected browser tab itself. With visual sharing enabled it can look at just that surface. A covered window can work without moving it forward. A minimized window or unconnected private tab may be unavailable. PointDesk keeps your active screen out of a failed background request.
 - New Quick Tasks connections start with **Allow requested Mac actions** and **Share images when I ask about the screen or replay** checked. Review those choices before saving. Each connection remembers your choices. Use the three links in setup to review Screen Recording, Microphone and Accessibility in macOS.
 - With sharing enabled, “What's on my screen?” can send the display under the pointer to the selected model. “What changed in the video?” uses up to four ordered frames from your recording, normally from the last five seconds. “What did I circle?” retrieves the recorded pen mark. If replay is unavailable, PointDesk asks for a recording. These questions require a provider that accepts images. No video stream or microphone audio goes to the Quick Tasks provider.
 - PointDesk saves eligible text conversations, API credentials and OAuth tokens in user-only files under `~/.pointdesk/assistant`. These files use filesystem permissions and do not use Keychain. The chat history skips screen turns and app input. Removing a connection leaves its local history.
@@ -45,7 +45,7 @@ The Mac controls register just the drawing shortcut and Escape during drawing. I
 
 ## Review a moment after it has passed (Mac)
 
-Click the red **Record** circle on the display you want to share. PointDesk records that display, including the cursor and visible apps. The recording has no microphone track unless you start it with **… → Record Screen with Microphone**. The Mac may request access for PointDesk itself. System audio is excluded.
+Click the red **Record** circle to record the full display under the pointer, including the cursor and visible apps. This starts directly when macOS permits it. Only **… → Share a Display Once…** opens PointDesk’s optional display chooser. The model can select a separate background view without changing the recording. The recording has no microphone track unless you start it with **… → Record Screen with Microphone**. The Mac may request access for PointDesk itself. System audio is excluded.
 
 You can press the waveform before or during recording to talk to Live. **End Live** ends the conversation and leaves the recording alone. During recording, **Stop** on the floating bar stops the recording and keeps it for review. Live can still answer questions. A narrated recording continues to use the mic until you pause or stop it, even after you end Live.
 
@@ -171,14 +171,16 @@ Omit `open_first` to work on a running app in the background. Supply a window ID
 
 ## Diagnose slow requests
 
-Timing logs are off by default. On the Mac, run these commands from the folder containing the server archive. The setting applies to local PointDesk MCP connections running this version and takes effect on the next request. It does not turn on screen access or recording.
+Timing logs are off by default. On the Mac, run these commands from the folder containing the server archive. The setting applies to Quick Tasks and local PointDesk MCP connections running this version. It takes effect on the next request. It does not turn on screen access or recording.
 
 | Command | Effect |
 | --- | --- |
 | `python3 -I pointdesk.pyz timings on` | Enable local request timings |
 | `python3 -I pointdesk.pyz timings status` | Show the setting and folder |
 | `python3 -I pointdesk.pyz timings off` | Stop adding records |
-| `python3 -I pointdesk.pyz timings clear` | Delete both log files while keeping the current setting |
+| `python3 -I pointdesk.pyz timings clear` | Delete the timing logs and rotated copies while keeping the setting |
+
+Quick Tasks writes local stage timings to `~/.pointdesk/timings/voice.jsonl` with `eval_id` set to `pointdesk`. A random trace ID groups each turn’s model and tool events. The log includes the input source, elapsed time, tool name and result category. It omits text, images, audio, tool arguments and credentials. It keeps one rotated copy at 1 MiB.
 
 PointDesk records initialization, tool discovery and tool calls in `~/.pointdesk/timings/actions.jsonl`. At 256 KiB this file rotates to `previous.jsonl`, replacing the previous copy. Both files stay local. Writes happen after the response. If the log is busy or unavailable, a record can be skipped. The log contains a UTC timestamp, random session tag, client category, operation, outcome and numeric measurements. It omits app and window names, request IDs, raw errors, coordinates, key values, button labels, typed text, images, recordings and speech. It records no other activity on the Mac.
 

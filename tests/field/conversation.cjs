@@ -2,7 +2,7 @@
 // or user material. Interrupt exactly at the first model delta.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const p=path.resolve(__dirname,'../../.build/matrix');
-const dir=path.join(process.env.HOME,'Applications/PointDesk.app/Contents/Resources/live');
+const dir=path.resolve(process.argv[3] || path.join(process.env.HOME,'Applications/PointDesk.app'),'Contents/Resources/live');
 const {Store,Sessions}=require(dir+'/store.cjs'),{setup,Live}=require(dir+'/worker.cjs'),models=require(dir+'/models.cjs');
 const runName=process.argv[2] || 'conversations';
 assert(/^[A-Za-z0-9_-]+$/.test(runName));
@@ -25,18 +25,18 @@ async function run(i){
    if(late && ['delta','reply','proposal','error'].includes(kind))record.late++;
    if(kind==='delta'&&watch){
      watch=false;
-     live.handle({op:'turn',text:'Stop.'});
+     live.handle({op:'cancel'});
      late=true;record.interrupted=true;
    }
    if(kind==='reply')reply=r.text;
    if(kind==='error'||kind==='failed')failed=true;
    if(['done','stopped'].includes(kind))done?.();
  };
- const driver={control(op){assert.equal(op,'cancel')},async request(r){assert.equal(r.op,'command');return {ask:true}}};
+ const driver={control(op){assert(['cancel','reset'].includes(op))},async request(r){assert.fail('Memory test should not use a desktop tool')}};
  live=new Live(store,profile,store.read('preferences'),driver,send,async(...args)=>{
    let received=false,chunk=args[3];
    args[3]=s=>{if(!received)record.received++;received=true;chunk(s)};
-   await models.generate(...args);record.completed++;
+   const calls=await models.generate(...args);record.completed++;return calls;
  });
  const turn=async text=>{
    reply='';failed=false;
@@ -48,10 +48,13 @@ async function run(i){
  };
  try{
   await turn('Remember that '+note+'.');
-  live.handle({op:'new'});assert.deepEqual(live.sessions.context().preferences,[note]);
+  const notes=live.sessions.context().preferences;
+  assert(notes.length===1 && notes[0].includes(label));
+  const savedNote=notes[0];
+  live.handle({op:'new'});assert.deepEqual(live.sessions.context().preferences,[savedNote]);
   watch=true;
   await turn('Describe a sample bicycle for item '+id+' in two sentences.');
-  await pause(180);assert(record.interrupted && !reply && record.late===0 && !live.proposal);
+  await pause(180);assert(record.interrupted && !reply && record.late===0);
   late=false;
   await turn('What is the exact name of my project? Just the name.');
   record.recalled=reply.toLowerCase().includes(label.toLowerCase());
@@ -60,7 +63,7 @@ async function run(i){
   assert.equal(new Sessions(store,models.apiProfile({preset:preset==='nano'?'flash':'nano'})).data.notes.length,0);
   live.handle({op:'new'});assert(!live.sessions.active);
   live.handle({op:'select',id:active});
-  live.handle({op:'forget',note});
+  live.handle({op:'forget',note:savedNote});
   live.handle({op:'delete',id:active});
   const persisted=new Sessions(store,profile);
   assert.deepEqual(persisted.data.notes,[]);assert.equal(persisted.data.chats.length,0);
@@ -69,7 +72,7 @@ async function run(i){
  finally{live.cancel(false);record.ended=Date.now();fs.appendFileSync(log,JSON.stringify(record)+'\n')}
 }
 async function lane(){
- while(n<200 && !fs.existsSync(p+'/parallel/stop') &&
+ while(n<Number(process.env.PD_SESSION_CASES||200) && !fs.existsSync(p+'/parallel/stop') &&
        !['disabled','paused'].some(f=>fs.existsSync(process.env.HOME+'/.pointdesk/'+f)))await run(n++);
 }
 Promise.all(Array.from({length:lanes},lane)).then(()=>console.log('Complete',n)).catch(()=>{process.exitCode=1})

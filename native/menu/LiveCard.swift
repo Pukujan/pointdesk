@@ -9,8 +9,6 @@ final class LiveCard: NSPanel {
     private let question = NSTextField(wrappingLabelWithString: "")
     private let response = NSTextField(wrappingLabelWithString: "")
     private let input = NSTextField()
-    private let planView=NSScrollView()
-    private let lines=NSTextView()
     private let skipButton = NSButton(title: "Skip voice", target: nil, action: nil)
     private let endButton = NSButton(title: "End Live", target: nil, action: nil)
     private let accent = NSColor(srgbRed: 1.0, green: 0.764, blue: 0.55, alpha: 1)
@@ -41,17 +39,6 @@ final class LiveCard: NSPanel {
         root.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         contentView = root
         for element in [mode, question, response, input, skipButton, endButton] { root.addSubview(element) }
-        planView.drawsBackground=false
-        planView.hasVerticalScroller=true
-        lines.isEditable=false
-        lines.isSelectable=true
-        lines.font = .systemFont(ofSize:13)
-        lines.textColor = .white
-        lines.drawsBackground=false
-        lines.isVerticallyResizable=true
-        lines.textContainer?.widthTracksTextView=true
-        planView.documentView=lines
-        root.addSubview(planView)
         mode.font = .systemFont(ofSize: 12.5, weight: .semibold)
         mode.textColor = accent
         question.textColor = NSColor(white: 0.75, alpha: 1)
@@ -104,11 +91,11 @@ final class LiveCard: NSPanel {
         if !live.active && live.notice.isEmpty { reset(); return }
         mode.stringValue = live.active ? "Live  ·  " + (live.status == "Live" ? "Text" : live.status) : "On Demand"
         mode.toolTip = live.micOn ? "Microphone connected" : "Microphone off"
-        skipButton.title = live.quick ? (live.pendingAction == nil ? "Stop" : "Run") : "Skip voice"
-        skipButton.isHidden = live.quick ? (!live.busy && live.pendingAction==nil) : !live.speaking
+        skipButton.title = live.quick ? "Stop" : "Skip voice"
+        skipButton.isHidden = live.quick ? !live.busy : !live.speaking
         if live.quick {
-            skipButton.isEnabled = live.pendingAction == nil || live.status == "Review"
-            skipButton.contentTintColor = live.pendingAction == nil ? .white : accent
+            skipButton.isEnabled = true
+            skipButton.contentTintColor = .white
             mode.stringValue = live.usesPlan ? "Using ChatGPT plan" : "Live  ·  " + live.status
             mode.toolTip = live.modelName + " · " + live.status
         }
@@ -138,22 +125,13 @@ final class LiveCard: NSPanel {
         let q = measure(question, 34)
         let a = max(22, measure(response, 110))
         let bottom: CGFloat = live.active ? 48 : 14
-        let review = live.review
-        let extra:CGFloat = review.isEmpty ? 0 : 175
-        planView.isHidden = review.isEmpty
-        planView.frame = NSRect(x:12,y:bottom,width:308,height:extra)
-        if lines.string != review {
-            lines.frame = NSRect(origin:.zero,size:planView.contentSize)
-            lines.string=review
-            lines.scrollToBeginningOfDocument(nil)
-        }
-        height = extra + bottom + a + (q == 0 ? 0 : q + 6) + 42
+        height = bottom + a + (q == 0 ? 0 : q + 6) + 42
         align(to: panel)
         mode.frame = NSRect(x: 16, y: height-31, width: 150, height: 20)
         endButton.frame = NSRect(x: 252, y: height-35, width: 70, height: 27)
         skipButton.frame = NSRect(x: 168, y: height-35, width: 82, height: 27)
-        question.frame = NSRect(x: 14, y: bottom+extra+a+6, width: 300, height: q)
-        response.frame = NSRect(x: 14, y: bottom+extra, width: 300, height: a)
+        question.frame = NSRect(x: 14, y: bottom+a+6, width: 300, height: q)
+        response.frame = NSRect(x: 14, y: bottom, width: 300, height: a)
         if panel.isVisible && !isVisible { orderFrontRegardless() }
     }
 

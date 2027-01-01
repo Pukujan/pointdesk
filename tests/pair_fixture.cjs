@@ -18,7 +18,8 @@ function page(i) {
   };
   return {
     isClosed:()=>false,url:()=>url,
-    evaluate:async fn => String(fn).includes('timeOrigin') ? 100+i :
+    evaluate:async fn => String(fn).includes('document.title') ? {title:'Fixture '+i,epoch:100+i,url} :
+      String(fn).includes('timeOrigin') ? 100+i :
       {visible:selected===i,bounds:[20,50,1000,600]},
     getByRole:(role,opts)=>{
       assert.equal(role,'button');

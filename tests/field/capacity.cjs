@@ -8,24 +8,27 @@ const app = join(os.homedir(),'Applications/PointDesk.app/Contents/Resources/liv
 const { Sessions, Store, Problem } = require(join(app,'store.cjs'));
 const { Live } = require(join(app,'worker.cjs'));
 const out = join(__dirname,'../../.build/matrix/parallel');
-const ledger = fs.openSync(join(out,'capacity.jsonl'),'wx',0o600);
+const run=process.argv[2] || 'capacity';
+assert(/^[A-Za-z0-9_-]+$/.test(run));
+fs.mkdirSync(out,{recursive:true,mode:0o700});
+const ledger = fs.openSync(join(out,run+'.jsonl'),'wx',0o600);
 const profile = {kind:'api',base:'https://example.invalid',model:'test'};
 function exercise(i) {
   const tmp = fs.mkdtempSync(join(os.tmpdir(), 'pointdesk-capacity-'));
   try {
     const store = new Store(join(tmp,'assistant'));
-    const live = new Live(store,profile,{}, {control:op=>assert.equal(op,'cancel')},()=>{});
+    const live = new Live(store,profile,{}, {control:op=>assert(['cancel','reset'].includes(op))},()=>{});
     const session = live.sessions;
     const prefix = 'Maple '+i+' ';
-    for(let n=0;n<30;n++)session.remember('Remember '+prefix+n);
-    session.remember('Remember '+prefix+'1');
+    for(let n=0;n<30;n++)session.note('remember',prefix+n);
+    session.note('remember',prefix+'1');
     assert.equal(session.summary().notes.length,30);
-    assert.throws(()=>session.remember('Remember '+prefix+'30'),Problem);
-    session.remember('Forget '+prefix+'29');
-    session.remember('Remember '+'w'.repeat(360));
-    session.remember('Forget '+'w'.repeat(360));
-    assert.throws(()=>session.remember('Remember '+'z'.repeat(361)),Problem);
-    assert.throws(()=>session.remember('Remember my password'),Problem);
+    assert.throws(()=>session.note('remember',prefix+'30'),Problem);
+    session.note('forget',prefix+'29');
+    session.note('remember','w'.repeat(360));
+    session.note('forget','w'.repeat(360));
+    assert.throws(()=>session.note('remember','z'.repeat(361)),Problem);
+    assert.throws(()=>session.note('remember','my password'),Problem);
     let first;
     for(let n=0;n<51;n++){
       session.select(null);
@@ -48,7 +51,7 @@ function exercise(i) {
     session.record('Type a sentence','orange');
     assert.equal(JSON.stringify(session.data),before);
     for(let n=0;n<8;n++){
-      live.cur={id:n,controller:new AbortController()};
+      live.cur={id:n,controller:new AbortController(),log(){}};
       live.cancel(false);
     }
     assert.equal(session.context().state.length,4);

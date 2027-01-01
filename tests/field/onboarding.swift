@@ -124,7 +124,7 @@ private final class FrameClock: @unchecked Sendable {var time:Double=0}
         results["transcribed"]=live.heard.lowercased().contains("video")
         let colors=live.reply.lowercased().components(separatedBy:CharacterSet.letters.inverted).filter{["red","green"].contains($0)}
         results["ordered"]=colors.first==(reverse ? "green":"red") && colors.dropFirst().contains(reverse ? "red":"green")
-        try check(live.notice.isEmpty && !live.busy && live.pendingAction==nil,"replay answer")
+        try check(live.notice.isEmpty && !live.busy,"replay answer")
         store.pause(finish:true)
         let n=21+i, m=3
         let q="What is \(n) times \(m)? Only the integer."

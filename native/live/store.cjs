@@ -90,14 +90,12 @@ class Sessions {
     this.data.chats = [chat,...this.data.chats.filter(c=>c.id!==chat.id)].slice(0,50);
     this.save();
   }
-  remember(user) {
-    const m = user.match(/^(remember(?: that)?|forget)(?:\s+)(.+?)[.!?]*$/i);
-    if (!m) return null;
-    const note = m[2].trim();
+  note(action,value) {
+    const note=value.trim();
     check(note.length > 0 && note.length <= 360, 'Use a short note.');
     const notes = this.data.notes;
     const index = notes.findIndex(t=>t.toLowerCase()===note.toLowerCase());
-    if (m[1].toLowerCase()==='forget') {
+    if (action==='forget') {
       if (index < 0) return 'I couldn’t find that exact memory. You can remove it in Sessions.';
       notes.splice(index,1); this.save(); return 'Removed that memory.';
     }

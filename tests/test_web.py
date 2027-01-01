@@ -114,6 +114,8 @@ class BoundTabs(TestCase):
         return [r for r in self.calls if r.get("action") in ("press","set_text")]
 
     def test_cold_discovery_and_modes(self):
+        self.assertIn("target_view", self.server.tools)
+        self.assertIn("target_view", self.hello["instructions"])
         self.assertIn("signed-in Agent Chrome",self.hello["instructions"])
         self.assertIn("browser_control",self.hello["instructions"])
         self.assertIn("record_target",self.server.tools)
@@ -250,6 +252,30 @@ class BoundTabs(TestCase):
         self.assertFalse(self.writes())
         self.assertNotIn("press",self.pair.calls)
 
+    def test_background_observation_uses_one_pinned_source(self):
+        def view(**args):
+            request=dict(name="target_view",arguments=args)
+            return self.server.handle(dict(id=3,jsonrpc="2.0",method="tools/call",params=request))["result"]
+        tab=self.bind()["target"]
+        state=self.server.router.targets[tab]
+        with mock.patch.object(state,'frame',return_value='/9j/2Q==') as read:
+            out=view(target=tab,seconds=0.2)
+            self.assertFalse(out["isError"],out)
+            self.assertEqual(len(out["content"]),5)
+            self.assertEqual(read.call_count,4)
+        with mock.patch("clips.Window.frame",return_value='/9j/2Q==') as read:
+            out=view(app="org.example",window=WINDOW)
+            self.assertEqual(json.loads(out["content"][0]["text"])["scope"],"window")
+            self.assertFalse(out["isError"])
+            read.assert_called_once()
+        for bad in ({},{"target":tab,"window":WINDOW},{"target":"gone"},{"app":"org.example"},
+                    {"target":tab,"seconds":0},{"target":tab,"seconds":False}):
+            self.assertTrue(view(**bad)["isError"])
+        self.pair.offline=True
+        self.assertTrue(view(target=tab)["isError"])
+        self.assertFalse(self.writes())
+        self.assertNotIn("capture",[r["op"] for r in self.calls])
+
     def test_no_ambiguous_video_scope_or_fallback(self):
         state = self.rpc("controls",browser="brave",window=WINDOW)
         for options in (dict(scope="screen"),dict(scope="tab",target=state["target"]),
@@ -275,6 +301,11 @@ class BoundTabs(TestCase):
                 try:
                     tabs = json.loads(p.stdout.readline())
                     self.assertNotEqual(*tabs)
+                    listing=self.rpc("tabs",browser="brave",window=WINDOW)["tabs"]
+                    self.assertEqual({(t["title"],t["visible"],t["tab"]) for t in listing},
+                                     {("Fixture 0",True,tabs[0]),("Fixture 1",False,tabs[1])})
+                    self.assertEqual(self.rpc("tabs",browser="chrome",window=WINDOW)["tabs"],[])
+                    self.assertEqual(self.rpc("tabs",browser="brave",window=WINDOW,profile="Other")["tabs"],[])
                     a = self.rpc("controls",browser="brave",window=WINDOW,profile="Default",**BUTTON)
                     self.assertEqual(a["route"],"playwright")
                     p.stdin.write("switch\n")

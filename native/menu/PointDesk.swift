@@ -41,7 +41,6 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         card.control = { [weak self] in
             guard let self else {return}
             if !self.live.quick {self.live.silence()}
-            else if self.live.pendingAction != nil {self.live.approve()}
             else {self.live.interrupt()}
         }
         setup.onFinish = { [weak self] mode in
@@ -157,6 +156,7 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
                 _ = add("Share replay with connected agents")
                 _ = add("Record Screen · Last 5 Minutes", #selector(toggleRecording))
                 _ = add("Record Screen with Microphone", #selector(recordWithMic))
+                _ = add("Share a Display Once…", #selector(shareDisplayOnce))
             case .starting:
                 _ = add("Cancel Recording", #selector(discardRecording))
             case .recording, .paused:
@@ -263,6 +263,11 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         guard replay.phase == .off else { return }
         showPill()
         replay.start(microphone: true)
+    }
+    @objc private func shareDisplayOnce() {
+        guard replay.phase == .off else { return }
+        showPill()
+        replay.start(microphone: false, chooseDisplay: true)
     }
     @objc private func stopRecording() {
         if replay.phase == .review || replay.phase == .starting { replay.discard() }
@@ -405,6 +410,10 @@ enum PointDesk {
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--iconset" {
             try AppIcon.write(to: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
             return
+        }
+        if CommandLine.arguments == [CommandLine.arguments[0], "--quick-input"] {
+            Task { @MainActor in await QuickInput.run(); exit(0) }
+            dispatchMain()
         }
         let application = NSApplication.shared
         let delegate = Controls()

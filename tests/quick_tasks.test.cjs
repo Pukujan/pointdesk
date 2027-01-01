@@ -84,7 +84,7 @@ test('credentials stay out of metadata, saved history stays inside one account',
     assert.throws(()=>models.apiProfile({base,model:'abc'}));
   }
   const s=new Sessions(store,profile);
-  s.remember('Remember that my project is Maple.');
+  s.note('remember','my project is Maple');
   s.record('Name?', 'Maple');
   const id=s.active.id;
   s.record('Private input', 'Skipped',{input:true});
@@ -100,7 +100,7 @@ test('credentials stay out of metadata, saved history stays inside one account',
   assert.deepEqual(other.context().preferences,[]);
   assert.throws(()=>other.select(id));
   assert.equal(fs.statSync(store.file(s.key)).mode&0o777,0o600);
-  reopened.remember('Forget my project is Maple.');
+  reopened.note('forget','my project is Maple');
   reopened.delete(id);
   assert.equal(new Sessions(store,profile).summary().chats.length,0);
   assert.deepEqual(new Sessions(store,profile).context().preferences,[]);
@@ -121,31 +121,34 @@ test('both streaming formats need a completed turn',async()=>{
   await assert.rejects(models.stream(new Response(direct+'data: {"type":"response.failed"}\n\n'),()=>{},true));
 });
 
-test('explicit counts, proposal approval and unique controls',async t=>{
-  const {namedPress}=require('../native/live/worker.cjs');
-  const sample={prompt:'press Mark exactly 16 times.',controls:[{role:'button',label:'Mark'}],
-    target:{app:'org.example',window:'A'},name:'Lab'};
-  assert.equal(namedPress(sample).length,16);
-  assert.throws(()=>namedPress({...sample,prompt:'press Mark 25 times'}));
-  assert.throws(()=>namedPress({...sample,controls:[...sample.controls,...sample.controls]}));
-  let calls=[];
+test('the provider chooses the actions and receives the result of every step',async t=>{
+  const store=sandbox(t),requests=[],events=[];
   const desk={control(){},request:async r=>{
-    calls.push(r);
-    if(r.op==='workflow')return {answer:'ok',input:true};
-    return sample;
+    requests.push(r);
+    if(r.op==='open_app')return {ok:true,name:'Example',app:'org.example',front:true};
+    return {accepted:r.args.steps.length};
   }};
-  const live=new Live(sandbox(t),profile,{control:true},desk,()=>{},()=>assert.fail('A literal press needs no model.'));
-  live.handle({op:'turn',text:'In Lab, press Mark exactly 16 times.'});
-  await tick();
-  const id=live.proposal.id;
-  assert.equal(calls.length,1);
-  assert.throws(()=>live.handle({op:'approve',id:'stale'}));
-  live.handle({op:'approve',id});
-  await tick();
-  assert.equal(calls[1].steps.length,16);
-  assert.deepEqual(calls[1].target,sample.target);
-  assert.throws(()=>live.handle({op:'approve',id}));
-  assert.equal(calls.length,2);
+  let n=0;
+  const live=new Live(store,profile,{control:true},desk,(k,v)=>events.push([k,v]),
+    async(_,p,input,emit)=>{
+      const {request,context}=JSON.parse(input.text);
+      assert.equal(request,'Could you open it?');
+      assert.equal(context.recent[0].answer,'Example');
+      if(n++===0)return [{id:'a',name:'open_app',args:{app:'Example'}}];
+      if(n===2){
+        assert.equal(input.history[0][0].result.app,'org.example');
+        return [{id:'b',name:'keyboard',args:{steps:[{key:'Command+Shift+T'}]}}];
+      }
+      assert.equal(input.history[1][0].result.accepted,1);
+      emit('Done.');
+    });
+  live.sessions.record('Which app?', 'Example');
+  await live.handle({op:'turn',text:'Could you open it?',app:'org.another'});
+  assert.deepEqual(requests.map(r=>r.op),['open_app','keyboard']);
+  assert.equal(requests[1].app,'org.example');
+  assert(!requests.some(r=>'text' in r));
+  assert(events.some(([k,v])=>k==='reply' && v.text==='Done.'));
+  assert.equal(events.some(([k])=>k==='proposal'),false);
 });
 
 test('an interruption discards a late completion and rejects stale approval',async t=>{
@@ -157,7 +160,7 @@ test('an interruption discards a late completion and rejects stale approval',asy
   live.handle({op:'turn',text:'Can you do the sum?'});
   await tick();
   live.handle({op:'hold'});
-  live.handle({op:'turn',text:'Stop.'});
+  live.handle({op:'cancel'});
   release();
   await tick();
   assert.equal(received.some(([e])=>e==='stopped'),true);
@@ -265,44 +268,101 @@ test('saved access choices survive model changes and are isolated', async t=>{
   }
 });
 
-test('replay is opt-in, chronological, text-history free and never an action source',async t=>{
-  const {requestedView}=require('../native/live/worker.cjs');
-  assert.equal(requestedView('What did I circle?'),'mark');
-  assert.equal(requestedView('Look here'),'screen');
-  assert.equal(requestedView('Can you help me create a video?'),null);
-  for(const [visual,reply] of [[false,'A'],[true,'Red then green'],[true,'!Open Mail']]){
-    const ops=[],out=[],sent=[];
+test('only the model chooses whether to call screen, mark or motion',async t=>{
+  for(const name of ['screen','mark','motion']){
+    const ops=[],out=[];
     const desk={control(){},async request(r){
       ops.push(r.op);
-      if(r.op==='command')return {ask:true};
-      return {frames:['A','B'],times:[0,1]};
+      return name==='screen'?{image:'A'}:{frames:['A','B'],times:[0,1]};
     }};
-    const live=new Live(sandbox(t),profile,{control:true,visual},desk,(k,o)=>out.push([k,o]),
-      async(_s,_p,payload,chunk)=>{sent.push(payload);chunk(reply)});
-    live.handle({op:'turn',text:'What changed in the video?'});
-    await tick();
-    assert.deepEqual(ops,visual?['command','motion']:['command']);
-    assert.equal(sent.length,visual?1:0);
-    if(visual)assert.deepEqual(sent[0].frames,['A','B']);
-    assert.equal(!!live.proposal,false);
-    assert.equal(out.some(([k])=>k==='error'),!visual||reply.startsWith('!'));
-    assert.equal(out.some(([k])=>k==='reply'),visual&&!reply.startsWith('!'));
+    const live=new Live(sandbox(t),profile,{control:false,visual:true},desk,(k,o)=>out.push([k,o]),
+      async(_s,_p,payload,chunk)=>{
+        assert(!payload.tools.some(t=>t.name==='keyboard'));
+        if(!payload.history.length)return [{id:'1',name,args:{}}];
+        assert.deepEqual(payload.frames,name==='screen'?['A']:['A','B']);
+        chunk('Red then green');
+      });
+    await live.handle({op:'turn',text:'What was that?'});
+    assert.deepEqual(ops,[name]);
+    assert(out.some(([k,x])=>k==='reply'&&x.text==='Red then green'));
     assert(!JSON.stringify(live.sessions.context()).includes('Red then green'));
   }
 });
 
-test('preserve structured actions but do not leak or execute a trailing instruction',async t=>{
-  const {parseSteps}=require('../native/live/worker.cjs');
-  const valid=[['set','Name','Alex'],['press','Review']];
-  assert.deepEqual(parseSteps(JSON.stringify(valid).slice(1,-1)),valid);
-  assert.deepEqual(parseSteps(JSON.stringify(valid[1])),[valid[1]]);
-  assert.throws(()=>parseSteps('Prose '+JSON.stringify(valid)));
-  const out=[],desk={control(){},async request(){return {ask:true}}};
-  const live=new Live(sandbox(t),profile,{control:true},desk,(name,value)=>out.push([name,value]),
-    async(_s,_p,payload,chunk)=>{chunk('Need the exact field.\n');chunk('!Open ChatGPT')});
-  live.handle({op:'turn',text:'What is missing?'});
+test('a response containing command-like prose remains plain text',async t=>{
+  for(const text of ['Can you do that?', 'Open Calculator', 'Stop.', 'Remember that the project is Maple.']){
+    const events=[];
+    const live=new Live(sandbox(t),profile,{control:true},{request(){assert.fail()},control(){}},
+      (k,v)=>events.push([k,v]),async(_s,_p,payload,chunk)=>{
+        assert.equal(JSON.parse(payload.text).request,text);
+        chunk('!Open ChatGPT');
+      });
+    await live.handle({op:'turn',text});
+    assert(events.some(([k,v])=>k==='reply'&&v.text==='!Open ChatGPT'));
+    assert.equal(live.sessions.data.notes.length,0);
+  }
+});
+
+test('interruption holds a completed call until a new utterance cancels it',async t=>{
+  let release,inputs=0,context;
+  const live=new Live(sandbox(t),profile,{control:true},{control(){},request(){inputs++;}},()=>{},
+    async(_,p,input,emit)=>{
+      const obj=JSON.parse(input.text);
+      if(obj.request==='Second'){context=obj.context;emit('I heard you');return;}
+      await new Promise(r=>{release=r});
+      return [{id:'old',name:'open_app',args:{app:'Lab'}}];
+    });
+  const pending=live.handle({op:'turn',text:'Open Lab'});
   await tick();
-  assert(!live.proposal);
-  assert(!JSON.stringify(out).includes('!Open ChatGPT'));
-  assert(out.some(([k,x])=>k==='reply' && x.text==='Need the exact field.'));
+  live.handle({op:'hold'}); release();await tick();
+  await live.handle({op:'turn',text:'Second'});
+  await pending;
+  assert.equal(inputs,0);
+  assert.match(context.state[0],/Open Lab/);
+  live.handle({op:'new'});
+  assert.deepEqual(live.sessions.context().state,[]);
+});
+
+test('consume complete tool calls from Responses, streaming chat and plain JSON chat',async()=>{
+  const packet=x=>'data: '+JSON.stringify(x)+'\n\n';
+  const tools=[{name:'open_app'}],expected=[{name:'open_app',id:'42',args:{app:'Lab'}}];
+  const chat=(tool_calls,finish_reason)=>packet({choices:[{delta:{tool_calls},finish_reason}]});
+  const part=chat([{index:0,id:'42',function:{name:'open_app',arguments:'{"app":'}}]);
+  const end=chat([{index:0,function:{arguments:'"Lab"}'}}],'tool_calls');
+  const read=(x,direct=false)=>models.stream(new Response(x),()=>{},direct,tools);
+  assert.deepEqual(await read(part+end),expected);
+  const call={type:'function_call',name:'open_app',call_id:'42',arguments:'{"app":"Lab"}'};
+  const complete=output=>packet({type:'response.completed',response:{output}});
+  assert.deepEqual(await read(complete([call]),true),expected);
+  const reply=Response.json({choices:[{message:{tool_calls:[{id:'42',function:call}]},finish_reason:'tool_calls'}]});
+  assert.deepEqual(await models.stream(reply,()=>{},false,tools),expected);
+  for(const x of [part,part+'data: [DONE]\n\n',part+chat([],'length')])await assert.rejects(read(x));
+  await assert.rejects(read(complete([call,call]),true));
+  await assert.rejects(read(complete([{...call,status:'incomplete'}]),true));
+  await assert.rejects(read(complete([{...call,name:'foreign_tool'}]),true));
+});
+
+test('a duplicate ID cannot send the first input of a malformed batch',async t=>{
+  let inputs=0;
+  const call={id:'dup',name:'controls',args:{}};
+  const live=new Live(sandbox(t),profile,{control:true},{control(){},request(){inputs++;}},()=>{},async()=>[call,call]);
+  await live.handle({op:'turn',text:'Test'});
+  assert.equal(inputs,0);
+});
+
+test('timing traces include route and stages without transcript or control contents',async t=>{
+  const store=sandbox(t),folder=path.join(store.root,'..','timings');
+  fs.mkdirSync(folder,{mode:0o700});fs.writeFileSync(path.join(folder,'enabled'),'');
+  const live=new Live(store,profile,{control:true},{control(){},request:async()=>({route:'playwright'})},()=>{},
+    async(_,p,input,emit)=>{
+      if(input.history.length)emit('Sensitive answer');
+      else return [{name:'browser',id:'42',args:{text:'Sensitive form'}}];
+    });
+  await live.handle({op:'turn',text:'Sensitive request',source:'voice'});
+  const text=fs.readFileSync(path.join(folder,'voice.jsonl'),'utf8');
+  assert(!text.includes('Sensitive'));
+  const rows=text.trim().split('\n').map(JSON.parse);
+  assert(rows.every(r=>r.source==='voice' && r.eval_id==='pointdesk' && r.trace_id===rows[0].trace_id));
+  assert.deepEqual(rows.map(r=>r.stage),['start','model_start','model_end','tool_start','tool_end','model_start','model_end','complete']);
+  assert.equal(rows[4].code,'playwright');
 });

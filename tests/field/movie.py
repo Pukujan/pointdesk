@@ -1,12 +1,15 @@
 """Encode the recorded offscreen windows and align their generated speech tracks."""
 from pathlib import Path
-import bisect, re, shutil, subprocess as sp, math,sys,os
+import bisect, re, shutil, subprocess as sp, math,sys,os,plistlib
 p=Path(__file__).resolve().parents[2]/'.build/matrix'
-out=Path.home()/'development/pointdesk/PointDesk-0.6.2'
 ff=shutil.which(os.environ.get('POINTDESK_FFMPEG','ffmpeg'))
 if not ff:raise SystemExit('Set POINTDESK_FFMPEG to an installed FFmpeg executable.')
 name,label=sys.argv[1:3]
 root=p/name
+version=plistlib.loads((root/'Voice Test.app/Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+assert re.fullmatch(r'\d+\.\d+\.\d+',version)
+out=Path.home()/'development/pointdesk'/('PointDesk-'+version)
+out.mkdir(mode=0o700,parents=True,exist_ok=True)
 log=(p/(name+'.log')).read_text()
 assert ' PASS' in log and 'FAILED' not in log
 window=name.startswith('window')
@@ -27,7 +30,7 @@ with sp.Popen(opts,stdin=sp.PIPE) as enc:
   enc.stdin.write(at(ix*100).read_bytes())
  enc.stdin.close()
  assert enc.wait(timeout=60)==0
-for file in (['welcome','access','motion'] if window else ['welcome','access','motion','review','receipt']):
+for file in (['welcome','access','motion'] if window else ['welcome','access','motion','action','receipt']):
  shutil.copyfile(root/(file+'.png'),out/(label+'-'+file+'.png'))
 shutil.copyfile(root/'replay.mp4',out/(label+'-replay.mp4'))
 event='motion' if window else 'result'

@@ -28,7 +28,7 @@
         live.changed={sync()}
         replay.problem={log($0);exit(4)}
         replay.changed={sync()}
-        card.control={if live.pendingAction != nil {live.approve()}else{live.interrupt()}}
+        card.control={live.interrupt()}
         card.submit={live.submit($0)}
         setup.onFinish={check($0=="quick","Quick Tasks");saves+=1}
         setup.onStart={starts+=1;live.startQuick(withMic:$0)}
@@ -76,7 +76,7 @@
              let h=w*img.size.height/img.size.width
              img.draw(in:NSRect(x:x,y:top-h,width:w,height:h),from:.zero,operation:.sourceOver,fraction:1)
           }
-          label("PointDesk    /    0.6.2",835,30,gold,.semibold)
+          label("PointDesk    /    "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "dev"),835,30,gold,.semibold)
           label(preset=="nano" ? "Mistral Nano" : "DeepSeek Flash",779,26,.white)
           label(caption,675,40,.white,.bold)
           label(note,560,24,muted,.regular)
@@ -166,28 +166,23 @@
         buttons[0].performClick(nil)
         check(replay.phase == .review && live.micOn,"review and voice")
         sample=nil;caption="Background task";note="Asking the model to fill two fields and press Calculate in a disposable Mac app."
-        try await speak("task")
-        try await wait("action review"){live.status=="Review" || !live.notice.isEmpty || (!live.busy && live.heard.lowercased().contains("studio") && !live.reply.isEmpty)}
-        log("action \(live.heard) / \(live.reply) / \(live.notice) / \(live.review)")
-        check(live.notice.isEmpty && live.status=="Review" && live.reply.lowercased().contains("dispatch studio") && live.review=="1. Boxes → 26\n2. Units → 13\n3. Press Calculate","exact plan only")
-        try save(image(card.contentView!),"review")
-        caption="Check the plan";note="The fixture accepts only this app and the exact three requested steps."
-        try await pause(1250)
-        let run=card.contentView!.subviews.compactMap{$0 as? NSButton}.filter{!$0.isHidden && $0.title=="Run"}
-        // Only the actual transaction shares the field-test queue.
+        // A single isolated receiver owns this test. Live now executes structured
+        // tool calls directly, so acquire the test queue before speaking.
         let lockPath=target.deletingLastPathComponent().appendingPathComponent("field-writes.lock").path
         let lockFD=Darwin.open(lockPath,O_RDWR | O_CREAT | O_NOFOLLOW,0o600)
         check(lockFD>=0,"queue file")
         defer{Darwin.close(lockFD)}
         try await wait("input queue"){flock(lockFD,LOCK_EX | LOCK_NB)==0}
-        check(run.count==1 && safe() && (receipt()["count"] as? Int ?? 0)==initial,"before press")
+        check(safe() && (receipt()["count"] as? Int ?? 0)==initial,"before speech")
         log("queue acquired")
-        run[0].performClick(nil)
+        try await speak("task")
         try await wait("receipt"){!live.busy && (receipt()["count"] as? Int==initial+1 || !live.notice.isEmpty)}
+        try save(image(card.contentView!),"action")
         let result=receipt()
         check(flock(lockFD,LOCK_UN)==0,"queue release")
         log("result \(live.reply) / \(live.notice)")
         check(result["active"] as? Bool==false && result["product"] as? Int==338 && result["count"] as? Int==initial+1 && result["a"] as? String=="26" && result["b"] as? String=="13","receiver")
+        check(live.notice.isEmpty && !live.reply.isEmpty,"model reported the action")
         let proof=target.appendingPathComponent("receipt-\(initial+1).png")
         try await wait("receipt picture"){fm.fileExists(atPath:proof.path)}
         receiptImage=NSImage(contentsOf:proof);try save(receiptImage!,"receipt")

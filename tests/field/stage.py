@@ -26,7 +26,7 @@ def run():
  p=subprocess.Popen([str(pathlib.Path(__file__).with_name('restricted-control')),'--stdio'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
  for line in sys.stdin:
   req=json.loads(line)
-  if req.get('op')!='workspace' or (req.get('app')!=app and req.get('action')!='list') or req.get('action') not in {'list','windows','controls','press','set_text'}:
+  if req.get('op')!='window_end' and (req.get('op')!='workspace' or (req.get('app')!=app and req.get('action')!='list') or req.get('action') not in {'list','windows','controls','press','set_text','window_frame'}):
    print(json.dumps({'error':'Only named sample controls may be used.'}),flush=True); continue
   p.stdin.write(line.encode());p.stdin.flush()
   data=json.loads(p.stdout.readline())

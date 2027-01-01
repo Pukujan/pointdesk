@@ -49,8 +49,5 @@ enum LocalSpeech {
         throw CocoaError(.featureUnsupported)
         #endif
     }
-    static func acknowledgement(_ text:String) -> Bool {
-        let clean=text.lowercased().trimmingCharacters(in:.punctuationCharacters.union(.whitespacesAndNewlines))
-        return ["yeah","yep","uh-huh","mm-hmm","mhm","okay","ok","right","sure","cool","nice"].contains(clean)
-    }
+
 }

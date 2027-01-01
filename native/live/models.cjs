@@ -74,7 +74,36 @@ async function catalog(store,profile,signal) {
   return (data.models || []).filter(m=>m.visibility==='list').map(m=>m.slug);
 }
 const incomplete='The response ended early. No further action was taken.';
-async function stream(res,emit,oauthMode) {
+async function stream(res,emit,oauthMode,accept=undefined) {
+  const calls=new Map();
+  const fragments=rows=>{
+    for (const [position,item] of (rows || []).entries()){
+      const index=item.index ?? position;
+      const call=calls.get(index) || {name:'',arguments:''};
+      if(item.id){
+        check(!call.id || call.id===item.id,incomplete);
+        call.id=item.id;
+      }
+      call.name+=item.function?.name || '';
+      call.arguments+=item.function?.arguments || '';
+      check(call.arguments.length<100000,incomplete);
+      calls.set(index,call);
+    }
+  };
+  // Never dispatch a partial stream, plain text, or an invalid batch.
+  function complete(){
+    if(!calls.size){ check(received,incomplete); return []; }
+    check(accept && finished,incomplete);
+    const ids=new Set();
+    return Array.from(calls.values(),c=>{
+      check(typeof c.id==='string' && c.id && !ids.has(c.id) && accept.some(t=>t.name===c.name),incomplete);
+      ids.add(c.id);
+      let args;
+      try {args=JSON.parse(c.arguments);} catch {throw new Problem(incomplete);}
+      check(args && typeof args==='object' && !Array.isArray(args),incomplete);
+      return {name:c.name,id:c.id,args};
+    });
+  }
   let finished=false, received=0;
   const send=text=>{
     if(typeof text==='string' && text) {received+=text.length;check(received<=32000,'Response is too long.');emit(text);}
@@ -82,21 +111,26 @@ async function stream(res,emit,oauthMode) {
   if(!oauthMode && res.headers.get('content-type')?.includes('application/json')) {
     const result=await res.json();
     const c=result.choices?.[0];
-    check(c && (!c.finish_reason || c.finish_reason==='stop'), incomplete);
+    check(c && (!c.finish_reason || ['stop','tool_calls'].includes(c.finish_reason)), incomplete);
+    fragments(c.message?.tool_calls);finished=true;
     send(c.message?.content);
-    check(received,incomplete);return;
+    return complete();
   }
   let buf='';
   const decoder=new TextDecoder();
   function event(packet) {
     const data=packet.split(/\r?\n/).filter(x=>x.startsWith('data:')).map(x=>x.slice(5).trimStart()).join('\n').trim();
     if(!data)return;
-    if(data==='[DONE]'){check(!oauthMode || finished,incomplete);finished=true;return;}
+    if(data==='[DONE]'){check(finished || (!oauthMode && !calls.size),incomplete);finished=true;return;}
     const o=JSON.parse(data);
     check(!(o.error || ['error','response.incomplete','response.failed'].includes(o.type)),incomplete);
     if(oauthMode){
       if(o.type==='response.output_text.delta')send(o.delta);
       if(o.type==='response.completed'){
+        for(const item of o.response?.output||[])if(item.type==='function_call'){
+          check(!calls.has(item.call_id) && (!item.status || item.status==='completed'),incomplete);
+          calls.set(item.call_id,{id:item.call_id,name:item.name,arguments:item.arguments});
+        }
         if(!received)for(const item of o.response?.output||[])for(const part of item.content||[])
           if(part.type==='output_text')send(part.text);
         finished=true;
@@ -104,7 +138,8 @@ async function stream(res,emit,oauthMode) {
     } else {
       const c=o.choices?.[0];
       send(c?.delta?.content);
-      if(c?.finish_reason) {check(c.finish_reason==='stop',incomplete);finished=true;}
+      fragments(c?.delta?.tool_calls);
+      if(c?.finish_reason) {check(['stop','tool_calls'].includes(c.finish_reason),incomplete);finished=true;}
     }
   }
   for await(const bytes of res.body){
@@ -116,9 +151,10 @@ async function stream(res,emit,oauthMode) {
     if(finished)break;
   }
   if(!finished && buf.trim())event(buf+decoder.decode());
-  check(finished && received,incomplete);
+  check(finished,incomplete);
+  return complete();
 }
-async function generate(store,profile,{system,text,image,frames},emit,signal) {
+async function generate(store,profile,{system,text,image,frames,tools=[],history=[]},emit,signal) {
   const liveSignal=deadline(signal);
   const p=await authorized(store,profile,liveSignal);
   const {url,headers}=await endpoint(p,liveSignal);
@@ -131,11 +167,30 @@ async function generate(store,profile,{system,text,image,frames},emit,signal) {
     return direct?{type:'input_image',image_url:url}:{type:'image_url',image_url:{url}};
   })]:text;
   const user={role:'user',content};
-  const body=direct ? {model:p.model,store:false,stream:true,instructions:system,input:[user],
-    ...(p.model==='gpt-6-luna'?{reasoning:{effort:'none'}}:{})}
-    : {model:p.model,stream:true,messages:[{role:'system',content:system},user]};
+  const turns=[user];
+  for(const group of history) {
+    if(direct){
+      for(const {id,name,args,result} of group){
+        turns.push({type:'function_call',call_id:id,name,arguments:JSON.stringify(args)},
+          {type:'function_call_output',call_id:id,output:JSON.stringify(result)});
+      }
+    }else{
+      turns.push({role:'assistant',content:null,tool_calls:group.map(({id,name,args})=>({
+        type:'function',id,function:{name,arguments:JSON.stringify(args)}
+      }))});
+      for(const {id,result} of group)turns.push({role:'tool',tool_call_id:id,content:JSON.stringify(result)});
+    }
+  }
+  // A requested image belongs with the latest observation, after the tool result.
+  if(history.length && pictures.length){
+    user.content=text;
+    turns.push({role:'user',content:[{...content[0],text:'Visual result of the requested tool.'},...content.slice(1)]});
+  }
+  const body=direct ? {model:p.model,store:false,stream:true,instructions:system,input:turns}
+    : {model:p.model,stream:true,messages:[{role:'system',content:system},...turns]};
+  if(tools.length)body.tools=tools.map(t=>direct?{type:'function',...t}:{type:'function',function:t});
   const res=await fetch(url,{method:'POST',headers,body:JSON.stringify(body),redirect:'error',signal:liveSignal});
   check(res.ok,errorFor(res.status));
-  await stream(res,emit,direct);
+  return stream(res,emit,direct,tools);
 }
 module.exports={presets,apiProfile,profileId,info,catalog,generate,stream};

@@ -15,10 +15,12 @@ ROLES = ("button","link","textbox","searchbox","combobox")
 GUIDANCE = ("Use browser_control first for page actions. Unspecified browser: signed-in Agent Chrome, "
             "open a new background task with the requested url. Preserve a selected browser, profile, "
             "window or tab: controls with browser=current or the exact browser and window, plus tab for "
-            "an explicitly shared tab. Playwright first, then verified same-target background computer use. "
+            "an explicitly shared tab. Use tabs with a browser name to find already connected pages, "
+            "including hidden sharing sessions. Choose the matching target yourself. "
+            "Playwright first, then verified same-target background computer use. "
             "Never switch sessions or retry uncertain input. Use workspace tools for browser chrome and Mac apps. ")
 SCHEMA = {
-    "action":{"type":"string","enum":["open","controls","press","set_text","enter","close"]},
+    "action":{"type":"string","enum":["open","tabs","controls","press","set_text","enter","close"]},
     "browser":{"type":"string","enum":[*APPS,"current"]},
     "url":{"type":"string","description":"open only. Explicit HTTP(S) destination in a new Agent Chrome task."},
     "window":{"type":"string","description":"Exact window ID from workspace_inspect."},
@@ -74,6 +76,7 @@ class Target:
         self.paired = self.by_window = False
         self.bounds = None
         self.choices = set()
+        self.title = ""
         self.guard()
 
     def guard(self, write=False):
@@ -168,6 +171,7 @@ class Target:
                 reply = checked(self.driver.call(dict(action="controls",doc=self.doc,**filters)))
                 require(reply.get("doc") and (not self.doc or self.doc==reply["doc"]),DENIED)
                 self.doc = reply["doc"]
+                self.title = str(reply.get("title",""))[:180]
                 if self.anchor and reply.get("unavailable")=="missing" and reply.get("dispatched") is False:
                     reply = None
             except Offline:
@@ -295,6 +299,53 @@ class Router:
         self.desk = desk
         self.targets = {}
         self.legacy = {}
+        self.selections = {}
+
+    def tabs(self, args):
+        """Discover only this session's pages and deliberately shared tab sockets."""
+        self.desk.gate.check_enabled()
+        browser = args.get("browser","agent-chrome")
+        require(args.keys() <= {"action","browser","window","profile"} and
+                isinstance(browser,str) and browser in APPS, "Specify a browser and optional window or profile.")
+        require(self.desk.workspace and self.desk.allows(APPS[browser]),DENIED)
+        window, profile = args.get("window"), args.get("profile")
+        if window is not None:
+            single_line(window,200)
+        if profile is not None:
+            single_line(profile,200)
+        pages = []
+        for obj in self.targets.values():
+            if obj.browser != browser or not obj.driver or not obj.doc:
+                continue
+            if (window is not None and obj.window != window) or profile is not None:
+                continue
+            pages.append(dict(target=obj.key,window=obj.window,mode=obj.mode,title=obj.title,
+                              site=urlsplit(obj.doc["url"]).hostname))
+        if browser in ("brave","chrome","edge","chromium"):
+            for entry in (self.desk.gate.root/"tabs").glob("*.sock"):
+                if not re.fullmatch("[a-f0-9]{32}",entry.stem):
+                    continue
+                if window and not entry.stem.startswith(hashlib.sha256((browser+":"+window).encode()).hexdigest()[:10]):
+                    continue
+                try:
+                    info = checked(Pair(self.desk.gate.root,entry.stem).call({"action":"identity","describe":True}))
+                except (Offline,DeskError):
+                    continue
+                if info.get("browser")!=browser or info.get("tab")!=entry.stem or not isinstance(info.get("doc"),dict):
+                    continue
+                if window and info.get("window")!=window or profile and info.get("profile")!=profile:
+                    continue
+                if not isinstance(info.get("window"),str) or not isinstance(info["doc"].get("url"),str):
+                    continue
+                try:
+                    site = urlsplit(info["doc"]["url"]).hostname
+                except ValueError:
+                    continue
+                self.selections[entry.stem] = info["doc"]
+                pages.append(dict(tab=entry.stem,window=info["window"],visible=bool(info.get("visible")),
+                                  site=site,title=str(info.get("title",""))[:180]))
+        self.desk.gate.check_enabled()
+        return [encode_text(dict(browser=browser,tabs=pages))]
 
     def named_page(self, request):
         """Keep old workspace page calls on the same pinned driver between read and write."""
@@ -364,6 +415,8 @@ class Router:
             obj = Target(self.desk,browser,mode,window)
             try:
                 obj.bind(args)
+                if "tab" in args and args["tab"] in self.selections:
+                    require(self.selections[args["tab"]]==obj.doc, "The shared tab navigated. Inspect its identity again.")
             except Exception:
                 obj.close()
                 raise
@@ -372,6 +425,8 @@ class Router:
     def run(self,args):
         action = args.get("action")
         require(action in SCHEMA["action"]["enum"], "Unknown browser operation.")
+        if action=="tabs":
+            return self.tabs(args)
         opening = action=="open"
         reading = action=="controls"
         fields = {"action","target"}
@@ -416,3 +471,4 @@ class Router:
             target.close()
         self.targets.clear()
         self.legacy.clear()
+        self.selections.clear()

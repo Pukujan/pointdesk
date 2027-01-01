@@ -117,7 +117,7 @@ class TimingLog:
             elif command == "off":
                 self.enabled.unlink(missing_ok=True)
             elif command == "clear":
-                for name in FILES:
+                for name in (*FILES, "voice.jsonl", "voice.jsonl.1"):
                     (self.folder / name).unlink(missing_ok=True)
             return self.enabled.is_file()
 

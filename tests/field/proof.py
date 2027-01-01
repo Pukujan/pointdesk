@@ -17,10 +17,12 @@ out.mkdir(mode=0o700,exist_ok=False)
 app=out/'Voice Test.app/Contents'
 mac=app/'MacOS';mac.mkdir(parents=True)
 resources=app/'Resources'
-shutil.copytree(Path(sys.argv[3] if len(sys.argv)>3 else p/'dev/PointDesk.app')/'Contents/Resources',resources)
+candidate=Path(sys.argv[3] if len(sys.argv)>3 else p/'dev/PointDesk.app')/'Contents'
+version=plistlib.loads((candidate/'Info.plist').read_bytes())['CFBundleShortVersionString']
+shutil.copytree(candidate/'Resources',resources)
 assert (resources/'pointdesk-native').read_bytes()==(target/'bin/restricted-control').read_bytes()
 for item in ['restricted-control','pointdesk-native']:shutil.copy2(target/'bin'/item,resources/item)
-(app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Check',CFBundleName='Voice Test',CFBundlePackageType='APPL',CFBundleIdentifier='local.pointdesk.test.voice',LSBackgroundOnly=True)))
+(app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Check',CFBundleName='Voice Test',CFBundleShortVersionString=version,CFBundlePackageType='APPL',CFBundleIdentifier='local.pointdesk.test.voice',LSBackgroundOnly=True)))
 def run(*args):sp.run(args,check=True,timeout=150)
 for key,text in [('motion','What changed in the video? Name the first and last colors in order.'),('task','In Dispatch Studio, set boxes to twenty six. Set units to thirteen. Press calculate.')]:
  run('/usr/bin/say','-v','Samantha','-r','182','-o',out/(key+'.aiff'),text)
@@ -38,14 +40,23 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
    if(bin!=='/usr/bin/python3'||!args.includes('live-task'))throw Error('Only the scoped live worker is permitted');
    return spawn(bin,args,{...opts,env:{...process.env,HOME:%s}})
  };
- require('./implementation.cjs').main(%s);
- """%(json.dumps(temp),json.dumps(str(out/'assistant'))))
+ const impl=require('./implementation.cjs'),rpc=impl.Desktop.prototype.request;
+ const {Problem}=require('./store.cjs');
+ impl.Desktop.prototype.request=function(r,...rest){
+   const receiptView=r.op==='target_view' && !r.args.target &&
+      ['dispatch studio',%s].includes(r.args.app?.toLowerCase());
+   if(!receiptView&&!['motion','controls','inspect'].includes(r.op))throw new Problem('Outside the isolated test: '+r.op);
+   return rpc.call(this,r,...rest);
+ };
+ impl.main(%s);
+ """%(json.dumps(temp),json.dumps('org.pointdesk.installer-sample.'+target.name),json.dumps(str(out/'assistant'))))
  capture=(repo/'native/menu/ReplayCapture.swift').read_text()
  capture=capture.replace('private let access = Access.shared','private let access = Access(root:URL(fileURLWithPath:'+json.dumps(str(root))+'))')
+ # Keep the personal foreground app identity out of model requests in the fixture.
  # Supply generated pixels in this isolated test executable only. Keep the
  # production encoder, buffer, socket, review and stop code.
- capture=capture[:capture.index('    private func selectedDisplay(')]+capture[capture.index('    private func connect(_ token: UUID)'):]
  original=capture
+ capture=capture[:capture.index('    private func selectedDisplay(')]+capture[capture.index('    private func connect(_ token: UUID)'):]
  capture=capture[:capture.index('        let filter = try await selectedDisplay(token)')] + '''
         precondition(!microphone)
         let config=SCStreamConfiguration()
@@ -57,8 +68,24 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
         output.begin()
  '''+'\n'+capture[capture.index('        phase = .recording'):]
  if window:
+  # Drive the real Record path, including pointer display selection and resume.
+  # Enumerate only this process. A display filter can be inspected but is never
+  # connected to a stream. The only stream source is the owned test window.
+  original=original.replace('SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)',
+    'SCShareableContent.currentProcess').replace('            let content: SCShareableContent',
+    '            guard #available(macOS 14.4, *) else { throw ReplayFailure("Requires 14.4") }\n            let content: SCShareableContent')
+  original=original[:original.index('        if let sharedDisplay { return sharedDisplay }')]+'''
+        fatalError("Record tried to open the manual display picker.")
+    }
+ '''+'\n'+original[original.index('    private func connect(_ token: UUID)'):]
   capture=original[:original.index('        let filter = try await selectedDisplay(token)')]+'''
         guard #available(macOS 14.4, *), !microphone, let tile=Self.testWindow, !tile.isKeyWindow else {throw ReplayFailure("Fixture unavailable")}
+        let selection = try await selectedDisplay(token)
+        precondition(selection.style == .display && !manualDisplay && choice == nil)
+        if #available(macOS 15.2, *) {
+            precondition(selection.includedDisplays.count == 1 && selection.includedDisplays.first?.displayID == displayID)
+        }
+        print("Record selected one full display without a picker. Capturing only the test tile.")
         let sources=try await SCShareableContent.currentProcess
         let matches=sources.windows.filter { $0.windowID==CGWindowID(tile.windowNumber) && $0.owningApplication?.processID==ProcessInfo.processInfo.processIdentifier }
         guard matches.count==1 else { throw ReplayFailure("No unique test tile") }
@@ -90,7 +117,9 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
     private func encode(''')
  if window:
   capture=capture.replace('func feed(_ image:CVPixelBuffer) {capture?.test(image)}','')
-  assert 'SCContentFilter(display' not in capture and 'SCShareableContent.currentProcess' in capture
+  assert 'SCShareableContent.excludingDesktopWindows' not in capture and 'chooser.choose()' not in capture
+  assert 'SCShareableContent.currentProcess' in capture and capture.count('SCStream(filter: filter,')==1
+  assert capture.count('let filter=SCContentFilter(desktopIndependentWindow:matches[0])')==1
  else: assert 'SCStream(filter:' not in capture
  assert 'CGRequestScreenCaptureAccess' not in capture
  (out/'LabCapture.swift').write_text(capture)
@@ -98,6 +127,7 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
  shell=shell.replace('import WebKit','import WebKit\nimport CoreImage')
  swift=shell+(src/'combined.swiftpart').read_text()
  if window:
+  swift=swift.replace('        let initial=receipt()["count"] as? Int ?? 0','')
   swift=swift.replace('        var sheet:', '''        let tile=NSPanel(contentRect:NSRect(x:0,y:70,width:480,height:270),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         tile.isReleasedWhenClosed=false;tile.ignoresMouseEvents=true;tile.hidesOnDeactivate=false
         tile.title="PointDesk test tile";tile.isRestorable=false
@@ -120,8 +150,10 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
 }
 '''
  (out/'Demo.swift').write_text(swift)
- files='Live LiveCard Pill Access Speech Transcription Setup ReplayBridge ReplayMedia ReplayTimeline Marker DisplayChoice'.split()
- run('xcrun','swiftc','-parse-as-library','-swift-version','5','-target',platform.machine()+'-apple-macosx14.0',*(repo/'native/menu'/(x+'.swift') for x in files),out/'Demo.swift',out/'LabCapture.swift','-o',mac/'Check')
+ (out/'LabLive.swift').write_text((repo/'native/menu/Live.swift').read_text().replace(
+    'var frontApp: String {NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""}', 'var frontApp: String {"org.pointdesk.fixture"}'))
+ files='LiveCard Pill Access Speech Transcription Setup ReplayBridge ReplayMedia ReplayTimeline Marker DisplayChoice'.split()
+ run('xcrun','swiftc','-parse-as-library','-swift-version','5','-target',platform.machine()+'-apple-macosx14.0',*(repo/'native/menu'/(x+'.swift') for x in files),out/'Demo.swift',out/'LabCapture.swift',out/'LabLive.swift','-o',mac/'Check')
  run(mac/'Check',model,target)
  saved=json.loads((out/'assistant/preferences.json').read_text())
  assert saved['control'] and saved['visual']

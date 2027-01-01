@@ -62,7 +62,14 @@ async function serve(page, root, info) {
         const state = await flags();
         if (state.bounds.some((v,i)=>v!==start.bounds[i])) return done({refused:'changed'});
         const result = await operate(page,r,ready);
-        if (r.action==='identity') Object.assign(result,info,{tab,visible:state.visible,bounds:state.bounds});
+        if (r.action==='identity') {
+          if(r.describe===true && result.doc){
+            const summary=await page.evaluate(()=>({title:document.title,epoch:performance.timeOrigin,url:location.href}));
+            if(summary.url!==result.doc.url || summary.epoch!==result.doc.epoch)return done({refused:'changed'});
+            result.title=summary.title.slice(0,180);
+          }
+          Object.assign(result,info,{tab,visible:state.visible,bounds:state.bounds});
+        }
         done(result);
       } catch { done({uncertain:true}); }
       finally { busy=false; }

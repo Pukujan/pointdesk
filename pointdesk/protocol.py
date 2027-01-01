@@ -147,6 +147,7 @@ def catalog(desk):
                  "For press, set_text or explicit enter pass target, ticket, role and label. "
                  "Read controls again to verify. close releases this target only. Never approve permissions.",
                  web.SCHEMA, ["action"], False),
+            tool("target_view", clips.VIEW_HELP, clips.VIEW, [], True),
             tool("record_target", clips.HELP, clips.SCHEMA, ["action"], False)])
     return result
 
@@ -196,7 +197,7 @@ class Server:
                         "Use press_sequence for stable keypads in one request, including opening Calculator "
                         "with open_first=true when requested. Verify outcomes. Never retry input automatically.")
             if "browser_control" in self.tools:
-                result["instructions"] = result.get("instructions","") + " " + web.GUIDANCE + clips.HELP
+                result["instructions"] = result.get("instructions","") + " " + web.GUIDANCE + clips.VIEW_HELP + clips.HELP
             self.initialized = True
         elif method == "ping":
             result = {}
@@ -217,6 +218,8 @@ class Server:
                     content = workspace.inspect(self.desktop, args)
                 elif name == "browser_control":
                     content = self.router.run(args)
+                elif name == "target_view":
+                    content = clips.observe(self.desktop, self.router, args)
                 elif name == "record_target":
                     content = self.recordings.run(args)
                 elif name == "workspace_action":

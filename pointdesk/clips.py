@@ -23,6 +23,15 @@ SCHEMA = {
 HELP = ("Only when explicitly asked, record ONE tab (browser_control target) or ONE window (app and window) "
         "as local silent MP4. Start twice for both. Stop by recording ID to finalize. Never widen a scope, "
         "substitute screen capture, or record personal material without authorization. 30 seconds by default.")
+VIEW = {
+    "app": SCHEMA["app"], "window": SCHEMA["window"], "target": SCHEMA["target"],
+    "seconds": {"type":"number","minimum":0.2,"maximum":5,
+                "description":"Omit for a still. Supply for a short burst of four timed frames."},
+}
+VIEW_HELP = ("For a background task, choose the relevant connected tab or Mac window yourself. "
+             "Use target_view with a browser_control target OR app and window from workspace_inspect. "
+             "Read only that surface without focus, sound, disk storage or a display picker. "
+             "If unavailable, never substitute the foreground screen. ")
 
 
 class Window:
@@ -46,6 +55,50 @@ class Window:
                 self.helper.call("inspect",dict(op="window_end",window=self.window))
             except DeskError:
                 self.helper.close()
+
+
+def observe(desk, router, args, check=None):
+    """On-demand observation of a pinned target. Never mint a pointer action frame."""
+    require(desk.workspace and not desk.demo, "Background views require workspace access.")
+    desk.gate.check_enabled()
+    fields = args.keys()-{"seconds"}
+    require(fields in ({"target"},{"app","window"}), "Choose one connected tab or one app window.")
+    seconds = args.get("seconds",0)
+    require("seconds" not in args or (type(seconds) in (int,float) and 0.2 <= seconds <= 5),
+            "Choose 0.2 to 5 seconds for motion.")
+    desk.release()
+    is_tab = "target" in args
+    if is_tab:
+        source = router.select(args)
+    else:
+        helper = NativeTarget(desk)
+        source = Window(desk,args["app"],args["window"],helper)
+    images, times = [], []
+    try:
+        start = time.monotonic()
+        for i in range(4 if seconds else 1):
+            if i:
+                time.sleep(max(0,start+i*seconds/3-time.monotonic()))
+            if check:
+                check()
+            desk.gate.check_enabled()
+            jpeg = source.frame()
+            desk.gate.check_enabled()
+            try:
+                raw = base64.b64decode(jpeg,validate=True) if isinstance(jpeg,str) and len(jpeg)<=8000000 else b""
+            except ValueError:
+                raw = b""
+            require(raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9"),"Invalid target frame.")
+            images.append({"type":"image","data":jpeg,"mimeType":"image/jpeg"})
+            times.append(round(time.monotonic()-start,3))
+        if check:
+            check()
+        info = dict(scope="tab" if is_tab else "window",times=times,**{k:args[k] for k in fields})
+        return [encode_text(info),*images]
+    finally:
+        if not is_tab:
+            source.close()
+            helper.close()
 
 
 class Clip:

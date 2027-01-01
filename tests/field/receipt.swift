@@ -1,9 +1,12 @@
 // Background target. Changes to real AppKit controls produce an independent
 // receipt. No global event injection or display capture.
 import AppKit
+final class ReceiptWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
 @MainActor final class Fields:NSObject,NSApplicationDelegate {
     let root = Bundle.main.bundleURL.deletingLastPathComponent()
-    let window=NSWindow(contentRect:NSRect(x:12,y:45,width:440,height:245),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    let window=ReceiptWindow(contentRect:NSRect(x:12,y:45,width:440,height:245),styleMask:[.titled,.closable],backing:.buffered,defer:false)
     let box=NSTextField(), units=NSTextField(), answer=NSTextField(labelWithString:"Awaiting calculation")
     var count=0, timer:Timer?
     func finish() { NSApp.terminate(nil) }
@@ -35,7 +38,11 @@ import AppKit
         answer.font = .systemFont(ofSize:23,weight:.semibold)
         answer.textColor=NSColor(srgbRed:1,green:0.76,blue:0.52,alpha:1)
         c.addSubview(answer)
-        window.alphaValue=0.02
+        // Keep a standard, opaque window entirely outside all displays.
+        // Lowering opacity also fades ScreenCaptureKit's window image.
+        let right=NSScreen.screens.map { $0.frame.maxX }.max() ?? 0
+        window.setFrameOrigin(NSPoint(x:right+256,y:45))
+        guard window.frame.minX>right else { finish();return }
         window.orderBack(nil)
         try? Data().write(to:root.appendingPathComponent("ready"))
         timer=Timer.scheduledTimer(withTimeInterval:0.75,repeats:true){_ in

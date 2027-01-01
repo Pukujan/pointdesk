@@ -12,7 +12,7 @@ import time
 import unicodedata
 from timings import begin_native, measure
 
-VERSION = "0.6.0"
+VERSION = "0.6.5"
 SHORTCUTS = ("copy", "paste", "cut", "select_all", "undo", "redo", "find", "save",
              "new_window", "new_tab", "close_tab", "address_bar", "reload", "zoom_in", "zoom_out")
 TTL = 45

@@ -11,9 +11,19 @@ These are opt-in Mac exercises. They require the installed app, local speech ass
 - `components.py` exercises the toolbar, drawing, access state, speech and a separate WebKit setup simulation. Its access switch has a temporary root. `offline.py` tests callbacks and lifecycle with local fixtures, then Codex discovery in a fresh sandbox with network access denied. Neither confirms live sign-in.
 - `reopen.py` dismisses the actual welcome page in a temporary bundle, rejects invalid custom API settings before any connection and checks the launch choice in a second process. `capacity.cjs` exercises the installed session limits with synthetic notes and chats.
 - `replay.py` gives the packaged MCP server a private Swift video buffer in a disposable home. Its generated video and audio exercise the replay protocol through expiry. `alternatives.py` and `phrasings.py` use local generated audio to measure numeric errors. They never play speech, access the microphone or issue actions.
-- `run.cjs` checks the installed Quick Tasks worker. Its image source is synthetic. The main matrix reuses one real transcription per utterance so that a changed provider or view can be compared against identical words. `stage.py` creates an AppKit window under a random bundle ID. A forwarding helper restricts named input to that app. The harness approves only the expected three operations.
+- `run.cjs` checks the installed Quick Tasks worker. Its image source is synthetic. The main matrix reuses one real transcription per utterance so that a changed provider or view can be compared against identical words. `stage.py` creates an AppKit window under a random bundle ID. A forwarding helper restricts named input to that app. Only the test harness limits dispatch to the expected operations. The model receives the same tools as the app.
 - `local.py` produces real local answers. `mcp.py` parses those answers as data and runs the valid ones through the packaged MCP tools in a second AppKit window. This is an adapter, not a test of the model autonomously choosing tools.
 - `browser_plans.cjs` uses the installed model clients to propose edits against the fixed sample schema. `browser.py` uses only the packaged browser router and task-scoped Playwright connections. Each visibility mode owns its own background target. A test-only loopback server checks the destination and the exact synthetic value. A Chrome activation stops the observer, even if another process caused it.
+
+## Automatic background selection
+
+Start `python3 -IB tests/field/stage.py "$APP" proof` with `APP` pointing to a configured PointDesk.app. The disposable app is opaque, has a unique identity and stays outside the desktop. In a second shell run `python3 -IB tests/field/proof.py Demo1 nano "$APP"` and check the receiver’s 338 result before the window test. Use a new run label for each trial.
+
+- `node tests/field/target_view.cjs "$APP" window nano /tmp/pointdesk-receipt.jpg` asks the model to find the app, read the actual window and identify the result.
+- `node tests/field/target_view.cjs "$APP" tabs nano /tmp/pointdesk-maple.jpg` supplies two loopback pages in separate background tasks. Only a matching handle and the correct visual answer pass.
+- `node tests/field/quick_browser.cjs "$APP" nano` requires the model to operate a disposable form in the background and checks a single independent receipt.
+
+A proof run whose label starts with `window` captures a moving test window via ScreenCaptureKit. It deliberately avoids personal desktop pixels. It cannot verify a full-display grant. The speech in these movies is generated locally.
 
 ## Reproducible inputs
 

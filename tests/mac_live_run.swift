@@ -75,7 +75,7 @@ final class Surface:NSView {override var isFlipped:Bool {true}}
         canvas.addSubview(cardImage)
         stage=label("",32,560,960,14,ice,true)
         request=label("",32,584,990,16,white,false,52)
-        card.control={ [weak self] in if self?.live.pendingAction != nil { self?.live.approve() } else { self?.live.interrupt() } }
+        card.control={ [weak self] in self?.live.interrupt() }
         card.submit={ [weak self] v in self?.live.submit(v) }
         live.changed={ [weak self] in self?.redraw() }
         window.alphaValue=0.02
@@ -198,18 +198,6 @@ final class Surface:NSView {override var isFlipped:Bool {true}}
                 live.submit(text)
                 try await wait({!self.live.busy})
             case "run","interrupt":
-                guard live.pendingAction != nil else {throw CocoaError(.featureUnsupported)}
-                guard let views=card.contentView?.subviews,
-                      let plan=views.compactMap({$0 as? NSScrollView}).first,
-                      !plan.isHidden, !views.compactMap({$0 as? NSTextField}).contains(where:{
-                          !$0.isHidden && $0.frame.intersects(plan.frame)
-                      }) else {throw CocoaError(.formatting)}
-                log("review\n"+live.review)
-                let expected=task["expected"]!.components(separatedBy:"|")
-                let actual=live.review.components(separatedBy:"\n").map{$0.split(separator:".",maxSplits:1).last!.trimmingCharacters(in:.whitespaces).lowercased()}
-                guard expected==actual else {throw CocoaError(.fileReadCorruptFile)}
-                live.approve()
-                try await wait({self.live.busy},limit:2)
                 if kind=="interrupt" {
                     // Use the target process receipt, not a controller-side counter.
                     try await wait({

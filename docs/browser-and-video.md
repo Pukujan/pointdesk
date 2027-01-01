@@ -1,6 +1,6 @@
 # Control a page and record a selected target on Mac
 
-The Mac workspace server exposes `browser_control` and `record_target`. Use the tools advertised by the current connection. A new voice conversation can still share a cached host process. A fresh PointDesk MCP connection reloads the tool list. Neither tool turns voice into a continuous stream.
+The Mac workspace server exposes `browser_control`, `target_view` and `record_target`. Use the tools advertised by the current connection. A new voice conversation can still share a cached host process. A fresh PointDesk MCP connection reloads the tool list. Neither tool turns voice into a continuous stream.
 
 ## What stays in the background
 
@@ -14,6 +14,15 @@ The Mac workspace server exposes `browser_control` and `record_target`. Use the 
 The Agent Chrome integration requires the user's existing, task-aware `~/.local/bin/agent-playwright-mcp` launcher. It must implement `browser_mode`, task handles, `browser_navigate`, `browser_run_code_unsafe` and `browser_close`. This is a separate integration. The stock Playwright server alone does not implement this task contract. PointDesk supplies a fixed packaged function and data. The caller cannot provide code. The wrapper owns a single hidden tab per job and receives its task handle on every subsequent call. A URL alone never selects someone else's tab.
 
 Existing tabs use the [Playwright extension transport](https://playwright.dev/docs/api/class-browsertype#browser-type-connect-over-cdp). [Playwright MCP](https://github.com/microsoft/playwright-mcp) documents the extension for Chrome and Edge. Brave and Chromium use the custom executable option and require independent compatibility checks. Support for Playwright's own [Firefox and WebKit builds](https://playwright.dev/docs/browsers) does not give access to personal Firefox or Safari sessions. No setting, profile, extension or debugging port is changed by the PointDesk tools.
+
+## How the model selects a background view
+
+For a screen question, the default is the full display under the pointer. The red Record button uses that display too. A separate background task can use one of the following views without changing the display recording or moving focus.
+
+- Call `workspace_inspect` with `action: "windows"` on the intended app. Use its matching window ID and app ID with `target_view`. Covered standard windows can work. Minimized windows cannot supply a frame.
+- Call `browser_control` with `{"action":"tabs","browser":"brave"}` or the requested browser. The list includes matching connected tabs. For a paired page use `controls` with the returned tab and window in the same browser to get a target. Agent Chrome lists this task’s own handles. Pass the matching `target` to `target_view`.
+- With no duration the result is one JPEG. For short motion, add `seconds` between 0.2 and 5 to request four timed views. These images stay separate from foreground pointer actions. They do not start a recording.
+- The model chooses among available targets. Browser extension permissions still apply to personal tabs. If the connection is unavailable or the document has changed, the tool returns an error. It never substitutes an image of the full desktop.
 
 ## A typical request
 

@@ -41,7 +41,6 @@ struct SpeechGate {
     private var preview: Data?
     private var floor = 0.002
     private let block = 320
-    var sustained = false
 
     mutating func feed(_ input: [Int16]) -> [Event] {
         carry.append(contentsOf: input)
@@ -62,8 +61,7 @@ struct SpeechGate {
                 preview = nil
                 voiced += 1
                 quiet = 0
-                if voiced == 6 { sustained = false; events.append(.begin) }
-                if voiced == 18 { sustained = true }
+                if voiced == 6 { events.append(.begin) }
             } else {
                 quiet += 1
                 if quiet == 9 && voiced >= 6 {
