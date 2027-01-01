@@ -110,13 +110,22 @@ class Browser(TestCase):
         self.assertEqual([c.args[1]["action"] for c in page.call_args_list],["controls","press","set_text"])
         self.assertEqual(page.call_args.args[1]["role"],"textbox")
         page.side_effect=DeskError("Unconfirmed")
-        with self.assertRaises(DeskError):
-            workspace.perform(self.desk, dict(CONTROL,action="enter"))
+        # A failed browser write must never fall through to a native click.
+        with self.assertRaisesRegex(DeskError, "Unconfirmed"):
+            workspace.perform(self.desk, CONTROL)
         self.assertEqual(page.call_count,4)
         self.native.assert_not_called()
         workspace.perform(self.desk, dict(app=BRAVE, window="target", action="press",label="Sample"))
         self.native.assert_called_once()
         self.assertEqual(page.call_count,4)
+
+    @mock.patch("browser.run", side_effect=DeskError("Unconfirmed"))
+    def test_enter_capability_does_not_leak_native_input(self, page):
+        mac = sys.platform == "darwin"
+        with self.assertRaisesRegex(DeskError, "Unconfirmed" if mac else "Unsupported workspace operation"):
+            workspace.perform(self.desk, dict(CONTROL,action="enter"))
+        self.assertEqual(page.call_count, 1 if mac else 0)
+        self.native.assert_not_called()
 
     @mock.patch("browser.run")
     def test_global_stop_pause_and_pending_input(self, page):

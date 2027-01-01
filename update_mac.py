@@ -94,7 +94,6 @@ def observe(monitor, status, name):
 
 
 def idle(monitor):
-    import fcntl
     status = json.loads(run(monitor, "status"))
     require(status["ready"] and not status["busy"], "PointDesk has an active task or open window")
     require(not (DATA / "replay/agent.sock").exists(), "Recording is in use")
@@ -102,6 +101,7 @@ def idle(monitor):
     require(str(status["pid"]) not in children, "PointDesk still has a running worker")
     lock = DATA / "input.lock"
     if lock.exists():
+        import fcntl
         with os.fdopen(os.open(lock, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             require(not f.read(1), "PointDesk has a pending input")

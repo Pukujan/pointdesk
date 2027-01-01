@@ -43,8 +43,14 @@ class QuickTasks(TestCase):
                 live.process(self.desk,dict(op='controls',args=dict(data,steps=self.steps)),live.Interrupt())
             self.assertEqual(perform.call_count,1)
             self.steps[0]['scope']='web'
-            live.process(self.desk,self.req,live.Interrupt())
-            self.assertEqual(perform.call_args_list[1].args[1]['scope'],'web')
+            if sys.platform == 'darwin':
+                live.process(self.desk,self.req,live.Interrupt())
+                self.assertEqual(perform.call_args_list[1].args[1]['scope'],'web')
+            else:
+                # Do not drop an unsupported Mac scope and press an unrelated control.
+                with self.assertRaisesRegex(DeskError,'Unexpected fields'):
+                    live.process(self.desk,self.req,live.Interrupt())
+                self.assertEqual(perform.call_count,1)
 
     def test_motion_timestamps_and_mark_history_reach_replay(self):
         parts=[{'text':'{"state":"recording","times":[3]}'},{'data':'jpeg'}]
