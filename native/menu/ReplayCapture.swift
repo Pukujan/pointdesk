@@ -117,6 +117,7 @@ final class ReplaySession {
     private var capture: ReplayCapture?
     private var stream: SCStream?
     private var mic: MicStream?
+    private var choice: DisplayChoice?
     private var displayID: CGDirectDisplayID?
     private var generation = UUID()
     private(set) var phase: ReplayPhase = .off
@@ -153,6 +154,7 @@ final class ReplaySession {
             catch {
                 guard generation == token else { return }
                 discard()
+                if error is CancellationError { return }
                 problem?((error as? ReplayFailure)?.errorDescription ?? "Couldn’t start recording. Check the display and the selected microphone.")
             }
         }
@@ -162,11 +164,47 @@ final class ReplaySession {
         guard token == generation, access.enabled else { throw CancellationError() }
     }
 
+    private func selectedDisplay(_ token: UUID) async throws -> SCContentFilter {
+        if CGPreflightScreenCaptureAccess(),
+           let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
+            try check(token)
+            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                throw ReplayFailure("The selected display is unavailable.")
+            }
+            let controls = content.windows.filter {
+                $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier &&
+                    $0.windowLayer == NSWindow.Level.statusBar.rawValue
+            }
+            return SCContentFilter(display: display, excludingWindows: controls)
+        }
+        // An updated, locally signed app may no longer match an older TCC grant.
+        // Ask for this display only, with Apple's own share sheet, on Record.
+        try check(token)
+        let chooser = DisplayChoice()
+        choice = chooser
+        let filter = try await chooser.choose()
+        try check(token)
+        guard filter.style == .display else { throw ReplayFailure("Choose a display to record.") }
+        if #available(macOS 15.2, *) {
+            guard filter.includedDisplays.count == 1, let selected = filter.includedDisplays.first else {
+                throw ReplayFailure("Choose one display to record.")
+            }
+            if store != nil && displayID != selected.displayID {
+                throw ReplayFailure("The original display changed. Start a new recording.")
+            }
+            displayID = selected.displayID
+        } else {
+            let matches = NSScreen.screens.filter { $0.frame.size == filter.contentRect.size }
+            guard matches.count == 1, let display = matches.first, Self.id(display) == displayID else {
+                throw ReplayFailure("Couldn’t match this screen to the pointer display. Check Screen Recording in System Settings.")
+            }
+        }
+        return filter
+    }
+
     private func connect(_ token: UUID) async throws {
         try check(token)
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw ReplayFailure("Recording needs Screen Recording permission for the PointDesk app.")
-        }
+        let filter = try await selectedDisplay(token)
         try check(token)
         if microphone {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
@@ -174,19 +212,9 @@ final class ReplaySession {
             }
             try check(token)
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        try check(token)
-        guard let id = displayID, let display = content.displays.first(where: { $0.displayID == id }),
-              let screen = NSScreen.screens.first(where: { Self.id($0) == id }) else {
+        guard let screen = NSScreen.screens.first(where: { Self.id($0) == displayID }) else {
             throw ReplayFailure("The selected display is unavailable.")
         }
-        // Omit the floating controls and their changing clock, but keep the
-        // separate lower-level pen windows in the recorded animation.
-        let controls = content.windows.filter {
-            $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier &&
-                $0.windowLayer == NSWindow.Level.statusBar.rawValue
-        }
-        let filter = SCContentFilter(display: display, excludingWindows: controls)
         let config = SCStreamConfiguration()
         let scale = min(CGFloat(filter.pointPixelScale), 1920 / max(screen.frame.width, screen.frame.height))
         config.width = max(2, Int(screen.frame.width * scale) / 2 * 2)
@@ -246,6 +274,8 @@ final class ReplaySession {
         capture = nil
         stream?.stopCapture(completionHandler: nil)
         stream = nil
+        choice?.close()
+        choice = nil
         output?.finish()
     }
 

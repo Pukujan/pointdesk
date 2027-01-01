@@ -44,8 +44,9 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
  capture=capture.replace('private let access = Access.shared','private let access = Access(root:URL(fileURLWithPath:'+json.dumps(str(root))+'))')
  # Supply generated pixels in this isolated test executable only. Keep the
  # production encoder, buffer, socket, review and stop code.
+ capture=capture[:capture.index('    private func selectedDisplay(')]+capture[capture.index('    private func connect(_ token: UUID)'):]
  original=capture
- capture=capture[:capture.index('        guard CGPreflight')] + '''
+ capture=capture[:capture.index('        let filter = try await selectedDisplay(token)')] + '''
         precondition(!microphone)
         let config=SCStreamConfiguration()
         config.width=480
@@ -56,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
         output.begin()
  '''+'\n'+capture[capture.index('        phase = .recording'):]
  if window:
-  capture=original[:original.index('        guard CGPreflight')]+'''
+  capture=original[:original.index('        let filter = try await selectedDisplay(token)')]+'''
         guard #available(macOS 14.4, *), !microphone, let tile=Self.testWindow, !tile.isKeyWindow else {throw ReplayFailure("Fixture unavailable")}
         let sources=try await SCShareableContent.currentProcess
         let matches=sources.windows.filter { $0.windowID==CGWindowID(tile.windowNumber) && $0.owningApplication?.processID==ProcessInfo.processInfo.processIdentifier }
@@ -119,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
 }
 '''
  (out/'Demo.swift').write_text(swift)
- files='Live LiveCard Pill Access Speech Transcription Setup ReplayBridge ReplayMedia ReplayTimeline Marker'.split()
+ files='Live LiveCard Pill Access Speech Transcription Setup ReplayBridge ReplayMedia ReplayTimeline Marker DisplayChoice'.split()
  run('xcrun','swiftc','-parse-as-library','-swift-version','5','-target',platform.machine()+'-apple-macosx14.0',*(repo/'native/menu'/(x+'.swift') for x in files),out/'Demo.swift',out/'LabCapture.swift','-o',mac/'Check')
  run(mac/'Check',model,target)
  saved=json.loads((out/'assistant/preferences.json').read_text())
