@@ -210,10 +210,12 @@ h1 {
 .block {position:absolute; left:72px; right:51px; top:193px; display:grid; gap:12px; max-height:300px; padding:3px; overflow:auto; }
 .option,.fields { background:#210f28d9; border:1px solid #ffe6ce42; border-radius:18px; backdrop-filter:blur(20px); }
 .option {padding:20px;display:flex; align-items:center; gap:16px; text-align:left; width:100%; font-weight:590; font-size:17px;}
-/* Keep the saved account and both links visible beneath the provider choices. */
-.block:has(.option + .fields) {gap:10px;}
-.block:has(.option + .fields) .option {padding-block:13px;}
-.fields .two {gap:22px;}
+.block:has(.models) {top:175px;max-height:323px;gap:12px;}
+.models {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;max-height:266px;overflow:auto;padding:3px;}
+.models .option {padding:15px 20px;min-height:77px;}
+.models .option div,.models .option small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.modelLinks {display:flex;gap:24px;padding:0 6px;}
+.modelLinks .link {color:#ffe1c7;font-size:14px;}
 .option:hover { background:#401f3fe6; }
 .option[aria-pressed=true] {border-color:#ffc78a;box-shadow:0 0 0 1px #ffc78a; }
 .option b {border:1.5px solid #ffe7d688; border-radius:50%; width:19px; height:19px;flex-shrink:0;margin-left:auto; }

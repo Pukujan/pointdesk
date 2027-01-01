@@ -124,6 +124,15 @@
         try await js(next)
         caption="Testing connection";note="The selected provider receives a short test prompt."
         try await page("What can PointDesk do?","access","Access options","Both switches start on. macOS permissions stay with the user.")
+        try await js("back()")
+        try await page("Choose your AI","saved","Saved model","The selected model and primary action agree.")
+        let matched=try await web.evaluateJavaScript("""
+            selected.preset==='\(preset)' && document.querySelectorAll('.models .option[aria-pressed=true]').length===1 &&
+            $('next').textContent==='Use '+document.querySelector('.models .option[aria-pressed=true] div').firstChild.textContent
+        """)
+        check(matched as? Bool==true,"saved model and primary action agree")
+        try await js(next)
+        try await page("What can PointDesk do?","saved-access","Access options","Review the settings for this model.")
         let flags=try await web.evaluateJavaScript("document.querySelectorAll('input[type=checkbox]:checked').length")
         check(flags as? Int==2,"two checked capabilities")
         try await js(next)

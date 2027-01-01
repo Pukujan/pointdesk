@@ -8,13 +8,13 @@ $('close').append(draw('close'));
 $('close').onclick = ()=>post('close');
 $('move').onmousedown=()=>post('drag');
 let position=0, back, busy=false, info={accounts:[],presets:[]}, selected, ready=false;
-let useAPI=false;
+let useAPI=false, loadingModels=false;
 let options={control:true,visual:true}, route='quick', client='codex', preset='';
 let grantsFor=null;
 let entry=window.pointDeskEntry || 'welcome';
 const starting=()=>entry==='voice'||entry==='keyboard';
 const startLabel=()=>entry==='voice'?'Start voice':'Start typing';
-const accountName=a=>info.presets.find(p=>p.id===a.preset)?.name || a.name;
+const accountName=a=>info.presets.find(p=>p.id===a.preset)?.name || a.name || a.model || 'Saved model';
 function useGrants(account){
   const id=account?.id || 'mcp';
   if(grantsFor===id)return;
@@ -94,7 +94,7 @@ function quickStart(){
   const choices=info.accounts.filter(a=>a.connected);
   if(!choices.length)return provider();
   const voice=entry==='voice';
-  const chosen=choices.find(a=>a.id===document.querySelector('#savedModel')?.value) ||
+  const chosen=choices.find(a=>a.id===selected?.id) ||
     choices.find(a=>a.id===info.current) || choices[0];
   const picker=select(choices.map(a=>[a.id,accountName(a)]),chosen.id,id=>{
     selected=choices.find(a=>a.id===id);
@@ -140,29 +140,71 @@ function connect(id) {
   pending('Connecting ChatGPT','Approve PointDesk in your browser, then return here. Your password stays with OpenAI.',provider);
   post('signin',{id});
 }
+const providerBack=()=>starting()?(info.accounts.some(a=>a.connected)?quickStart:null):mode;
+function modelLabel(a){
+  if(a.kind==='chatgpt')return 'ChatGPT';
+  return a.preset?accountName(a).split(' · ')[0]:accountName(a);
+}
+function compactLabel(text,limit){
+  const chars=Array.from(text);
+  if(chars.length<=limit)return text;
+  const tail=Math.floor(limit/3);
+  return chars.slice(0,limit-tail-1).join('')+'…'+chars.slice(-tail).join('');
+}
+function modelDetail(a){
+  if(!a.connected)return 'Signed out';
+  if(a.kind==='chatgpt')return [a.name,a.model].filter(Boolean).join(' · ');
+  const service=a.preset && accountName(a).split(' · ').slice(1).join(' · ');
+  if(service)return service;
+  try{return new URL(a.base).host;}catch{return 'OpenAI-compatible API';}
+}
 function provider(){
-  const accounts=info.accounts;
-  const saved=accounts.find(x=>x.id===info.current) || accounts[0];
-  const nodes=[option('chat','ChatGPT','Use your ChatGPT plan. GPT-6 Luna is the default.',!useAPI,()=>{useAPI=false;provider();}),
-    option('key','OpenAI-compatible API','Use a base URL, API key and model ID.',useAPI,()=>{useAPI=true;provider();})];
-  if(saved){
-    selected=saved;
-    nodes.push(fields(row('Saved',select(accounts.map(a=>[a.id,accountName(a)+(a.connected?'':' · signed out')]),saved.id,
-      id=>{selected=accounts.find(a=>a.id===id);})),
-      h('.two',null,link('Use saved connection',()=>{
-        if(!selected.connected)return connect(selected.id);
-        if(selected.kind==='api')return permissions();
-        pending('Checking access','Looking up models on your ChatGPT plan.',provider);
-        post('models',{id:selected.id});
-      }),link('Manage',manage))));
+  // The settings response can arrive after the first Continue click.
+  if(!ready){
+    loadingModels=true;
+    return page(2,'Choose your AI','Loading saved models…',[],[],()=>{loadingModels=false;mode();});
   }
-  page(2,'Choose your AI','For basic tasks you only need one connection.',nodes,
+  const accounts=info.accounts;
+  if(!accounts.length)return addProvider();
+  selected=accounts.find(a=>a.id===selected?.id) ||
+    accounts.find(a=>a.id===info.current && a.connected) ||
+    accounts.find(a=>a.connected) || accounts[0];
+  const action=a=>!a.connected?'Sign in to ChatGPT':a.kind==='chatgpt'?'Choose ChatGPT model':
+    'Use '+compactLabel(modelLabel(a),24);
+  const primaryAction=primary(action(selected),()=>{
+    if(!selected.connected)return connect(selected.id);
+    if(selected.kind==='api')return permissions();
+    pending('Checking access','Looking up models on your ChatGPT plan.',provider);
+    post('models',{id:selected.id});
+  });
+  const cards=accounts.map(a=>{
+    const title=modelLabel(a),detail=modelDetail(a);
+    const card=option(a.kind==='chatgpt'?'chat':'server',compactLabel(title,28),detail,a===selected,()=>{
+      selected=a;
+      cards.forEach(c=>c.setAttribute('aria-pressed',String(c===card)));
+      primaryAction.textContent=action(a);
+    });
+    card.title=title+' · '+detail;
+    card.setAttribute('aria-label',card.title);
+    return card;
+  });
+  page(2,'Choose your AI','Choose a saved model for voice and typing.',[
+    h('.models',null,...cards),
+    h('.modelLinks',null,link('Add connection',addProvider),link('Manage model',manage))
+  ],[primaryAction],providerBack());
+  cards[accounts.indexOf(selected)].scrollIntoView({block:'nearest'});
+  if(info.unavailable)error(info.unavailable);
+}
+function addProvider(){
+  const nodes=[option('chat','ChatGPT','Use your ChatGPT plan. GPT-6 Luna is the default.',!useAPI,()=>{useAPI=false;addProvider();}),
+    option('key','OpenAI-compatible API','Use a base URL, API key and model ID.',useAPI,()=>{useAPI=true;addProvider();})];
+  page(2,info.accounts.length?'Add a connection':'Choose your AI','Choose how to connect your model.',nodes,
     [useAPI?primary('Set up API',api):primary('Continue with ChatGPT',()=>connect(),{class:'btn pri plan'})],
-    starting()?(accounts.some(a=>a.connected)?quickStart:null):mode);
+    info.accounts.length?provider:providerBack());
   if(info.unavailable)error(info.unavailable);
 }
 function manage(){
-  page(2,selected.kind==='chatgpt'?'ChatGPT account':'API connection',selected.name,
+  page(2,selected.kind==='chatgpt'?'ChatGPT account':'API connection',accountName(selected),
     [fields(note(selected.base||'Using ChatGPT plan'),note('Disconnecting leaves your saved sessions on this Mac.'))],
     [(selected.kind==='chatgpt'&&link('Manage usage',()=>post('usage'))),primary(selected.kind==='chatgpt'?'Sign out':'Remove connection',()=>{
       post('disconnect',{id:selected.id});pending('Disconnecting','Removing credentials from PointDesk.',provider);
@@ -183,7 +225,7 @@ function api(){
       if(!model.value.trim() || !base.value.trim())return error('Enter the API base URL and model ID.');
       post('api',{base:base.value.trim(),model:model.value.trim(),key:key.value,preset});
       key.value='';pending('Checking the model','Waiting for a complete reply to a short test message.',api);
-    })],provider);
+    })],addProvider);
 }
 function account(data){
   const models=data.models;
@@ -203,7 +245,7 @@ function permissions(){
   useGrants(mcp?null:selected);
   page(3,mcp?'Choose agent access':'What can PointDesk do?',
     mcp?'Your agent can request screenshots and use the controls you allow.':
-      'Use the waveform for voice and the red circle for video. You can use both together.',
+      'Choose what '+(modelLabel(selected).length<=28?modelLabel(selected):'your model')+' can use. You can change this later.',
     [fields(...flags(mcp),
       h('small',null,mcp?'This adds an MCP entry for the selected client. Existing configurations are preserved.':
        'Speech is transcribed locally. Your provider gets text, recent context, relevant controls and images you request.'),
@@ -224,11 +266,14 @@ function finish(mcp,detail){
 window.fromMac = data=>{
   if(data.accounts) info=data;
   switch(data.event){
-    case 'settings':
+    case 'settings':{
       grantsFor=null;
-      if(ready)provider();
+      const refresh=ready || loadingModels;
+      ready=true;loadingModels=false;
+      if(refresh)provider();
       else if(starting())quickStart();
-      ready=true;break;
+      break;
+    }
     case 'registered':finish(true,data.text);break;
     case 'models':account(data);break;
     case 'connected':selected=data.account;permissions();break;

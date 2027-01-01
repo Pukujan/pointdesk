@@ -20,6 +20,8 @@ Created by [Pujan Bajracharya](https://github.com/Pukujan). If PointDesk helps y
 
 Press the waveform to start voice. If you already have connections and haven't chosen a default, pick one and press **Start voice**. The waveform opens Live directly next time. **Quick Tasks with Keyboard** opens the same panel without turning on the mic. Use **Set up PointDesk** in the menu to change connections. The number beside **On** counts connected agents. Quick Tasks remembers its own model separately.
 
+In **Set up PointDesk → Quick tasks**, saved models appear first. Select a model, use the button bearing its name and review that connection’s settings. **Add connection** opens the ChatGPT and API setup choices. **Manage model** applies to the highlighted model.
+
 Quick Tasks requires Node.js 20.11 or newer. Voice also uses macOS 26 with English (US) speech recognition installed. Speech stays on the Mac for transcription. The selected model receives question text, relevant chat context and any requested visual context. The microphone and any screen recording are separate choices.
 
 - Say “Remember that my project is Maple”, start a new chat and ask what your project is. Use Sessions to reopen a chat, Delete Current Chat to remove it and Memory to forget individual notes. The last six saved turns and up to 30 explicit notes supply context. Each connection keeps up to 50 chats of 50 turns. The current task also has temporary progress notes that clear when you change chats.
