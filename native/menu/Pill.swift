@@ -131,8 +131,11 @@ final class Pill: NSView {
     override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
     override func resetCursorRects() { addCursorRect(NSRect(x: 0, y: 0, width: 106, height: 46), cursor: .openHand) }
 
+    func checkRecordButton() { record.performClick(nil) }
+
     func update(_ state: AccessState, drawing: Bool, duration: Int, error: String? = nil, liveStatus: String? = nil,
-                replay: ReplayPhase = .off, seconds: Int = 0, microphone: Bool = false) {
+                replay: ReplayPhase = .off, seconds: Int = 0, microphone: Bool = false,
+                recordingIssue: String? = nil, checking: Bool = false, checkResult: String? = nil) {
         phase = replay
         let reviewing = replay == .review
         let active = replay != .off
@@ -150,7 +153,7 @@ final class Pill: NSView {
         record.symbol = reviewing ? "clock" : replay == .paused ? "play.fill" :
             replay == .recording ? "pause.fill" : "record.circle"
         record.tint = record.isEnabled ? (replay == .paused ? apricot : coral) : quiet.withAlphaComponent(0.6)
-        record.hint(replayHint)
+        record.hint(recordingIssue ?? replayHint)
         live.symbol = "waveform"
         caption = error ?? (liveStatus == nil ? state.caption : "Live")
         live.fill = liveStatus != nil ? apricot : nil
@@ -161,6 +164,14 @@ final class Pill: NSView {
         dot = error != nil ? coral : !state.enabled ? quiet : !state.recent.isEmpty ? .systemYellow : apricot
         toolTip = state.detail + " · Drag to move"
         setAccessibilityLabel("PointDesk, " + state.detail)
+        if let recordingIssue {
+            toolTip = recordingIssue
+            setAccessibilityLabel("PointDesk, " + recordingIssue)
+        } else if let checkResult, error == nil {
+            caption = "Passed"
+            toolTip = checkResult
+            setAccessibilityLabel("PointDesk, " + checkResult)
+        }
         power.caption = state.enabled ? "Stop" : "Start"
         power.fill = state.enabled ? coral.withAlphaComponent(0.17) : apricot
         power.tint = state.enabled ? NSColor(srgbRed: 1, green: 0.65, blue: 0.61, alpha: 1) : ink
@@ -175,6 +186,15 @@ final class Pill: NSView {
             power.hint(reviewing ? "Discard recording" : replay == .starting ? "Cancel recording" : "Stop recording and keep for review")
             toolTip = "\(replayHint) · \(clock) · \(audio)" + (liveStatus.map { " · Live · " + $0 } ?? "") + " · Drag to move"
             setAccessibilityLabel("PointDesk, " + (toolTip ?? ""))
+            if checking {
+                caption = "Check"
+                record.isEnabled = false
+                record.hint("Testing this display without sharing or audio")
+                power.caption = "Cancel"
+                power.hint("Cancel screen check and discard")
+                toolTip = "Screen check · No audio · Cleared automatically after four seconds"
+                setAccessibilityLabel("PointDesk, " + (toolTip ?? ""))
+            }
         }
         pen.fill = drawing ? apricot : nil
         pen.tint = drawing ? ink : .white

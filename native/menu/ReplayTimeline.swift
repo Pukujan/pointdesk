@@ -52,14 +52,15 @@ struct ReplayTimeline {
     private var noise = 0.002
     var first: Double { video.first?.first?.time ?? 0 }
 
-    mutating func append(_ frame: ReplayPacket) {
-        guard frame.time.isFinite, frame.time >= 0,
-              frame.time > (video.last?.last?.time ?? -1) else { return }
+    @discardableResult mutating func append(_ frame: ReplayPacket) -> Bool {
+        guard frame.sample.totalSampleSize > 0, frame.time.isFinite, frame.time >= 0,
+              frame.time > (video.last?.last?.time ?? -1) else { return false }
         if frame.sync { video.append([]) }
-        guard !video.isEmpty else { return }  // never keep undecodable deltas
+        guard !video.isEmpty else { return false }  // never keep undecodable deltas
         video[video.count - 1].append(frame)
         bytes += frame.sample.totalSampleSize
         prune(at: frame.time)
+        return video.last?.last?.time == frame.time
     }
 
     mutating func mark(_ mark: ReplayMark) {

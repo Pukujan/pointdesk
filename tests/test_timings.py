@@ -48,6 +48,15 @@ class Timings(TestCase):
         self.assertNotIn("secret", data)
         return [json.loads(line) for line in data.splitlines()]
 
+    def test_clear_includes_recorder_diagnostics(self):
+        self.log.configure("on")
+        paths = [self.log.folder / name for name in ("recording.jsonl", "recording.jsonl.1")]
+        for path in paths:
+            path.write_text("{}\n")
+        self.log.configure("clear")
+        self.assertTrue(self.log.configure("status"))
+        self.assertFalse(any(path.exists() for path in paths))
+
     def test_opt_in_and_switch_changes_apply_to_existing_sessions(self):
         run_server(self.desk, self.fill)
         self.assertFalse(self.log.folder.exists())

@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
  (out/'Demo.swift').write_text(swift)
  (out/'LabLive.swift').write_text((repo/'native/menu/Live.swift').read_text().replace(
     'var frontApp: String {NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""}', 'var frontApp: String {"org.pointdesk.fixture"}'))
- files='LiveCard Pill Access Speech Transcription Setup ReplayBridge ReplayMedia ReplayTimeline Marker DisplayChoice'.split()
+ files='LiveCard Pill Access Speech Transcription Setup ReplayBridge ReplayMedia ReplayTimeline ReplayTrace Marker DisplayChoice'.split()
  run('xcrun','swiftc','-parse-as-library','-swift-version','5','-target',platform.machine()+'-apple-macosx14.0',*(repo/'native/menu'/(x+'.swift') for x in files),out/'Demo.swift',out/'LabCapture.swift',out/'LabLive.swift','-o',mac/'Check')
  run(mac/'Check',model,target)
  saved=json.loads((out/'assistant/preferences.json').read_text())

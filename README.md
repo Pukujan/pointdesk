@@ -49,6 +49,8 @@ The Mac controls register just the drawing shortcut and Escape during drawing. I
 
 Click the red **Record** circle to record the full display under the pointer, including the cursor and visible apps. This starts directly when macOS permits it. Only **… → Share a Display Once…** opens PointDesk’s optional display chooser. The model can select a separate background view without changing the recording. The recording has no microphone track unless you start it with **… → Record Screen with Microphone**. The Mac may request access for PointDesk itself. System audio is excluded.
 
+**… → Check Screen Recording** exercises the same Record button for four seconds. It uses the full display, keeps audio off, denies replay requests and clears its buffer automatically. The menu shows how many encoded frames reached the buffer. If macOS requests approval, PointDesk leaves that prompt visible. After Apple’s Quit & Reopen, check that agent access is on. Quitting PointDesk stops agent access.
+
 You can press the waveform before or during recording to talk to Live. **End Live** ends the conversation and leaves the recording alone. During recording, **Stop** on the floating bar stops the recording and keeps it for review. Live can still answer questions. A narrated recording continues to use the mic until you pause or stop it, even after you end Live.
 
 - **Pause** freezes the recorder clock and pauses its video and narration. The independent Live conversation can continue. **Resume** continues on the same display. The clock skips paused time.
@@ -173,7 +175,7 @@ Omit `open_first` to work on a running app in the background. Supply a window ID
 
 ## Diagnose slow requests
 
-Timing logs are off by default. On the Mac, run these commands from the folder containing the server archive. The setting applies to Quick Tasks and local PointDesk MCP connections running this version. It takes effect on the next request. It does not turn on screen access or recording.
+Timing logs are off by default. On the Mac, run these commands from the folder containing the server archive. The setting applies to the recorder, Quick Tasks and local PointDesk MCP connections running this version. It takes effect on the next request. It does not turn on screen access or recording.
 
 | Command | Effect |
 | --- | --- |
@@ -190,6 +192,8 @@ PointDesk records initialization, tool discovery and tool calls in `~/.pointdesk
 - `native_ms` measures the helper round trip, including startup on a cold call. `execute_ms` covers execution inside the Mac helper. Relevant actions break this down into lookup, verification, dispatch and confirmation. `first_dispatch_ms` starts inside the helper. It can include time spent preparing to open an app. Dispatch measures the system call and does not establish when the app finished painting its UI.
 - Mac snapshots use one complete ScreenCaptureKit frame, with audio off. PointDesk stops the stream before returning the image. The MCP helper has a four-second capture deadline. A stalled capture returns no image or action token and is never retried automatically. With diagnostics enabled, `source_ms`, `frame_ms` and `encode_ms` show where time went. A disconnected helper or timeout reports the last known `capture_stage`. A named control scan reports `control_scan` as `unique`, `missing`, `ambiguous` or `truncated`.
 - `replay_ms` times the local recorder request. `reply_ms` covers encoding and writing the MCP response. The measurements overlap. A partial sequence reports the number of confirmed presses.
+
+When timings are enabled, the Mac recorder writes milestones to `~/.pointdesk/timings/recording.jsonl`. A random ID groups the stages from Record through display selection, stream startup, the first stored keyframe and cleanup. The log includes timing, version, numeric errors, microphone and diagnostic flags, frame counts and byte totals. It excludes media, titles, speech and raw error messages. It rotates once at 256 KiB. Run `python3 -IB tests/mac_recording_check.py` after a private check to validate the latest result without starting capture.
 
 ## Act in the foreground
 
@@ -210,6 +214,8 @@ python3 -I build.py
 python3 -B -m unittest discover -s tests -v
 python3 -I dist/pointdesk.pyz config --demo
 ```
+
+On a Mac with an existing private PointDesk signing identity in `~/.pointdesk/signing/`, builds use its keychain and check the certificate and bundle identifier. Keep that directory private and outside distribution packages. Without an identity, local ad hoc builds can lose screen recording approval on each update. The builder stops if the configured identity fails or a signed installation would be replaced by an ad hoc build.
 
 For a one-command source install, use `python3 -I build.py --install --client codex` with your preferred mode. On Mac, `python3 -B tests/codex_offline.py` runs an optional isolated Codex test with networking disabled. CI compiles both platforms and tests synthetic frames and simulated input. CI never sends a live click.
 

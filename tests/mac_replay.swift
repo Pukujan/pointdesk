@@ -37,6 +37,34 @@ enum ReplayTest {
         }
         print("Encoded 120 frames in", ReplayMedia.now - start, "seconds. Groups",history.video.count,"bytes",history.bytes)
         precondition(history.video.count >= 4 && history.video.flatMap { $0 }.count > 100)
+        let temporary = Access(root: folder)
+        let diagnostic = try ReplayStore(access: temporary, microphone: false, diagnostic: true)
+        let first = history.video[0][0]
+        precondition(!diagnostic.append(first))
+        diagnostic.resume()
+        precondition(diagnostic.append(first))
+        precondition(!diagnostic.append(first))
+        for mode in ["status", "still", "clip", "motion", "mark"] {
+            do {
+                _ = try diagnostic.response(Data("{\"mode\":\"\(mode)\"}".utf8))
+                fatalError("A client read a private diagnostic")
+            } catch let failure as ReplayFailure {
+                precondition(failure.errorDescription == "Recording check is private.")
+            }
+        }
+        diagnostic.clear()
+        let ordinary = try ReplayStore(access: temporary, microphone: false)
+        func phase() throws -> String {
+            let data = try ordinary.response(Data(#"{"mode":"status"}"#.utf8))
+            return (try JSONSerialization.jsonObject(with: data) as! [String:Any])["state"] as! String
+        }
+        ordinary.resume()
+        let initial = try phase()
+        precondition(initial == "starting")
+        precondition(ordinary.append(first))
+        let ready = try phase()
+        precondition(ready == "recording")
+        ordinary.clear()
         let tone = (0..<320).map { Int16(10000 * sin(Double($0) * 0.2)) }
         for i in 0..<200 {
             history.append(ReplaySound(time: Double(i)/50, pcm: (55...89).contains(i) ? tone : [Int16](repeating: 0,count: 320)))

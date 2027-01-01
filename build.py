@@ -3,6 +3,8 @@ import argparse
 from pathlib import Path
 import platform
 import plistlib
+import re
+import stat
 import subprocess
 import shutil
 import sys
@@ -21,6 +23,55 @@ def universal(work, output, sources):
                         "-o", str(part)], check=True)
         slices.append(part)
     subprocess.run(["xcrun", "lipo", "-create", *slices, "-output", output], check=True)
+
+
+def sign_mac_app(app):
+    """Keep the installed recorder's designated requirement stable between local builds."""
+    signer = Path.home() / ".pointdesk" / "signing"
+    installed = Path.home() / "Applications" / "PointDesk.app"
+    codesign = "/usr/bin/codesign"
+    bundle_id = "local.pointdesk.controls"
+    if not os.path.lexists(signer):
+        if installed.exists():
+            details = subprocess.run([codesign, "-dvv", installed], capture_output=True)
+            if details.returncode or b"Signature=adhoc" not in details.stderr:
+                raise RuntimeError("Restore your PointDesk signing identity before replacing the signed app.")
+        print("Building ad hoc. macOS recording permissions can change with each build.", file=sys.stderr)
+        subprocess.run([codesign, "--force", "--sign", "-", app], check=True)
+        return
+
+    chain = signer / "pointdesk.keychain-db"
+    for path in (signer, signer / "fingerprint", signer / "unlock", chain):
+        info = path.lstat()
+        expected = stat.S_ISDIR if path == signer else stat.S_ISREG
+        if not expected(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise RuntimeError("PointDesk needs a private signing directory and files.")
+    fingerprint = (signer / "fingerprint").read_text().strip().upper()
+    password = (signer / "unlock").read_text().strip()
+    if not (re.fullmatch("[0-9A-F]{40}", fingerprint) and re.fullmatch("[0-9a-f]{64}", password)
+            and not re.search(r'["\\\r\n]', str(chain))):
+        raise RuntimeError("Invalid local PointDesk signing configuration.")
+    if plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] != bundle_id:
+        raise RuntimeError("Expected the PointDesk app.")
+    rule = f'identifier "{bundle_id}" and certificate leaf = H"{fingerprint}"'
+    if installed.exists():
+        details = subprocess.run([codesign, "-dvv", installed], capture_output=True, check=True)
+        if b"Signature=adhoc" not in details.stderr:
+            subprocess.run([codesign, "--verify", "-R=" + rule, installed], check=True)
+
+    # No credentials on the command line or in build output. Never substitute
+    # an ad-hoc signature if a configured keychain fails to unlock or sign.
+    security = "/usr/bin/security"
+    try:
+        result = subprocess.run([security, "-i"], capture_output=True,
+                                input=f'unlock-keychain -p "{password}" "{chain}"\n'.encode())
+        if result.returncode or b"SecKeychain" in result.stderr:
+            raise RuntimeError("Could not unlock the PointDesk signing keychain.")
+        subprocess.run([codesign, "--force", "--timestamp=none", "--keychain", chain,
+                        "--sign", fingerprint, app], check=True)
+    finally:
+        subprocess.run([security, "lock-keychain", chain], capture_output=True, check=True)
+    subprocess.run([codesign, "--verify", "--deep", "--strict", "-R=" + rule, app], check=True)
 
 
 def build_mac(work, presets=None):
@@ -42,7 +93,7 @@ def build_mac(work, presets=None):
     (resources / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
     info = dict(CFBundleIdentifier="local.pointdesk.controls", CFBundleName="PointDesk",
                 CFBundleExecutable="PointDesk", CFBundlePackageType="APPL",
-                CFBundleVersion="0.6.5", CFBundleShortVersionString="0.6.5",
+                CFBundleVersion="0.6.7", CFBundleShortVersionString="0.6.7",
                 CFBundleIconFile="PointDesk.icns", LSMinimumSystemVersion="14.0",
                 NSMicrophoneUsageDescription="PointDesk uses your microphone only for Live or when you choose to record narration for agent review.",
                 NSHighResolutionCapable=True)
@@ -115,7 +166,7 @@ def main():
             resources = app / "Contents/Resources"
             for f in (helper, work / archive.name):
                 shutil.copy2(f, resources / f.name)
-            subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
+            sign_mac_app(app)
         # macOS cannot rename over a nonempty bundle. Keep the previous one until
         # its complete, signed replacement is ready on the same volume.
         destination = dist / app.name

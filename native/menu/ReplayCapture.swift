@@ -8,6 +8,7 @@ import VideoToolbox
 private final class ReplayCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let queue = DispatchQueue(label: "local.pointdesk.replay.frames", qos: .userInitiated)
     let store: ReplayStore
+    private let trace: ReplayTrace
     private let frame: CGRect
     private let encoder: VTCompressionSession
     private let failed: (ReplayCapture) -> Void
@@ -18,9 +19,10 @@ private final class ReplayCapture: NSObject, SCStreamOutput, SCStreamDelegate, @
     private var sent = -1.0
     private var timer: DispatchSourceTimer?
 
-    init(store: ReplayStore, frame: CGRect, width: Int, height: Int,
+    init(store: ReplayStore, trace: ReplayTrace, frame: CGRect, width: Int, height: Int,
          failed: @escaping (ReplayCapture) -> Void) throws {
         self.store = store
+        self.trace = trace
         self.frame = frame
         self.failed = failed
         encoder = try ReplayMedia.encoder(width: width, height: height)
@@ -38,7 +40,10 @@ private final class ReplayCapture: NSObject, SCStreamOutput, SCStreamDelegate, @
             timer.setEventHandler { [weak self] in
                 guard let self, self.active else { return }
                 let now = ReplayMedia.now
-                if !self.store.access.enabled || (self.latest == nil && now - self.began > 5) {
+                if !self.store.access.enabled {
+                    self.failed(self)
+                } else if self.trace.frames == 0 && now - self.began > 5 {
+                    self.trace.event(.timeout)
                     self.failed(self)
                 } else if let image = self.latest, now - self.origin - self.sent >= 0.98 {
                     self.encode(image, at: now - self.origin)
@@ -49,14 +54,21 @@ private final class ReplayCapture: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) { failed(self) }
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        trace.event(.streamError, code: (error as NSError).code)
+        failed(self)
+    }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard active, type == .screen, buffer.isValid,
               let info = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]], let raw = info.first?[.status] as? Int,
               let status = SCFrameStatus(rawValue: raw) else { return }
-        if status == .blank || status == .suspended || status == .stopped { failed(self); return }
+        if status == .blank || status == .suspended || status == .stopped {
+            trace.event(.streamError, code: raw)
+            failed(self)
+            return
+        }
         guard status == .complete, let image = buffer.imageBuffer else { return }
         guard store.access.enabled else { failed(self); return }
         let now = ReplayMedia.now
@@ -74,7 +86,7 @@ private final class ReplayCapture: NSObject, SCStreamOutput, SCStreamDelegate, @
             try ReplayMedia.encode(image, at: time, in: encoder) { [weak self] packet in
                 guard let self else { return }
                 guard let packet else { self.failed(self); return }
-                self.store.append(packet)
+                if self.store.append(packet) { self.trace.stored(packet.sample.totalSampleSize) }
             }
         } catch { failed(self) }
     }
@@ -122,14 +134,20 @@ final class ReplaySession {
     private var sharedDisplay: SCContentFilter?
     private var displayID: CGDirectDisplayID?
     private var generation = UUID()
+    private var trace: ReplayTrace?
+    private(set) var checking = false
+    private(set) var needsAccess = false
     private(set) var phase: ReplayPhase = .off
     private(set) var elapsed = 0
     private(set) var microphone = false
     var changed: (() -> Void)?
     var problem: ((String) -> Void)?
+    var checkedFrames: ((Int) -> Void)?
 
-    func start(microphone: Bool, chooseDisplay: Bool = false) {
+    func start(microphone: Bool, chooseDisplay: Bool = false, diagnostic: Bool = false) {
         guard phase == .off, access.enabled else { return }
+        guard !diagnostic || (!microphone && !chooseDisplay) else { return }
+        checking = diagnostic
         self.microphone = microphone
         manualDisplay = chooseDisplay
         displayID = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
@@ -150,17 +168,45 @@ final class ReplaySession {
     private func begin() {
         generation = UUID()
         let token = generation
+        needsAccess = false
+        let trace = ReplayTrace(root: access.root, mic: microphone, manual: manualDisplay, diagnostic: checking)
+        self.trace = trace
+        trace.event(.start)
         phase = .starting
         changed?()
+        if checking {
+            // An opt-in installation check is never a shared replay. Bound
+            // the run even if the stream stalls or a user cancels mid-start.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self, token == self.generation, self.checking else { return }
+                let passed = self.phase == .recording && trace.frames >= 2 && self.access.enabled
+                trace.event(passed ? .checkPassed : .checkFailed)
+                self.discard()
+                if passed { self.checkedFrames?(trace.frames) }
+                else { self.problem?("Screen check did not receive enough video frames.") }
+            }
+        }
         Task {
             do { try await connect(token) }
             catch {
                 guard generation == token else { return }
+                trace.event(error is CancellationError ? .cancelled : .failed, code: (error as NSError).code)
+                if checking { trace.event(.checkFailed) }
                 discard()
                 if error is CancellationError { return }
-                problem?((error as? ReplayFailure)?.errorDescription ?? "Couldn’t start recording. Check the display and the selected microphone.")
+                if Self.permissionError(error) {
+                    needsAccess = true
+                    problem?("Allow PointDesk in Screen Recording, then press Record again.")
+                } else {
+                    problem?((error as? ReplayFailure)?.errorDescription ?? "Screen recording failed (code \((error as NSError).code)).")
+                }
             }
         }
+    }
+
+    private static func permissionError(_ error: Error) -> Bool {
+        let failure = error as NSError
+        return failure.domain == SCStreamErrorDomain && failure.code == SCStreamError.Code.userDeclined.rawValue
     }
 
     private func check(_ token: UUID) throws {
@@ -176,10 +222,13 @@ final class ReplaySession {
             do {
                 content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             } catch {
-                throw ReplayFailure("macOS couldn’t provide the display. Check PointDesk in System Settings → Privacy & Security → Screen & System Audio Recording. For a single session, use Share a Display Once in the PointDesk menu.")
+                try check(token)
+                trace?.event(Self.permissionError(error) ? .accessDenied : .displayError, code: (error as NSError).code)
+                throw error
             }
             try check(token)
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                trace?.event(.displayMissing)
                 throw ReplayFailure("The selected display is unavailable.")
             }
             let controls = content.windows.filter {
@@ -191,6 +240,7 @@ final class ReplaySession {
         if let sharedDisplay { return sharedDisplay }
         try check(token)
         let chooser = DisplayChoice()
+        trace?.event(.picker)
         choice = chooser
         let filter = try await chooser.choose()
         try check(token)
@@ -215,9 +265,12 @@ final class ReplaySession {
 
     private func connect(_ token: UUID) async throws {
         try check(token)
+        guard let trace else { throw CancellationError() }
         let filter = try await selectedDisplay(token)
         try check(token)
+        trace.event(.display)
         if microphone {
+            trace.event(.microphone)
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 throw ReplayFailure("Microphone access is unavailable. You can record the screen without a microphone.")
             }
@@ -236,17 +289,21 @@ final class ReplaySession {
         config.capturesAudio = false
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         if store == nil {
-            let storage = try ReplayStore(access: access, microphone: microphone)
+            trace.event(.bridge)
+            let storage = try ReplayStore(access: access, microphone: microphone, diagnostic: checking)
             let channel = ReplayBridge(storage)
             try channel.open()
             store = storage
             bridge = channel
         }
         guard let store, !store.status().expired else { throw ReplayFailure("This recording expired.") }
-        let output = try ReplayCapture(store: store, frame: screen.frame, width: config.width, height: config.height) {
+        trace.event(.encoder)
+        let output = try ReplayCapture(store: store, trace: trace, frame: screen.frame, width: config.width, height: config.height) {
             [weak self] sender in
             DispatchQueue.main.async {
                 guard let self, self.capture === sender else { return }
+                trace.event(.failed)
+                if self.checking { trace.event(.checkFailed) }
                 self.discard()
                 self.problem?("Screen capture ended. The recording has been cleared.")
             }
@@ -256,23 +313,32 @@ final class ReplaySession {
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
         self.stream = stream
         output.begin()
+        trace.event(.streamStart)
         try await stream.startCapture()
         guard generation == token else {
             try? await stream.stopCapture()
             return
         }
         try check(token)
+        trace.event(.streamReady)
+        // ScreenCaptureKit can return before it delivers a single pixel.
+        // Keep "Starting" visible until the timeline holds a real keyframe.
+        while trace.frames == 0 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+            try check(token)
+        }
         if microphone {
             let input = MicStream()
             mic = input
             try input.startTimed { [weak output] pcm, time in output?.sound(pcm, at: time) }
         }
         phase = .recording
+        trace.event(.recording)
         changed?()
     }
 
     func penUp(_ ink: MarkerTrail, at tick: Double) {
-        guard phase == .recording, NSMouseInRect(NSEvent.mouseLocation,
+        guard phase == .recording, !checking, NSMouseInRect(NSEvent.mouseLocation,
               NSScreen.screens.first { Self.id($0) == displayID }?.frame ?? .zero, false) else { return }
         capture?.mark(ink, at: tick)
     }
@@ -289,9 +355,11 @@ final class ReplaySession {
     }
 
     func pause(finish: Bool) {
+        if checking { discard(); return }
         guard phase == .recording || (phase == .paused && finish) else { return }
         disconnect()
         store?.pause(finish: finish)
+        trace?.event(finish ? .review : .pause)
         if finish { releaseChoice() }
         phase = finish ? .review : .paused
         changed?()
@@ -319,6 +387,9 @@ final class ReplaySession {
         bridge?.stop()
         bridge = nil
         store = nil
+        trace?.event(.discard)
+        trace = nil
+        checking = false
         displayID = nil
         microphone = false
         elapsed = 0

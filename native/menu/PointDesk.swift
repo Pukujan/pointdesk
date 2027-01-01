@@ -15,17 +15,37 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     private var shortcuts: Shortcuts?
     private var drawing = false
     private var issue: String?
+    private var recordingIssue: String?
+    private var recordingCheck: String?
+    private var showCheckResult = false
+    private var checkRequested = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let duration = UserDefaults.standard.integer(forKey: "trailSeconds")
         marker.duration = TimeInterval(duration)
         marker.onPenUp = { [weak self] ink, time in self?.replay.penUp(ink, at: time) }
-        replay.changed = { [weak self] in self?.refresh(force: true) }
-        replay.problem = { message in
-            let alert = NSAlert()
-            alert.messageText = "PointDesk recording"
-            alert.informativeText = message
-            alert.runModal()
+        replay.changed = { [weak self] in
+            if self?.replay.phase == .starting {
+                self?.recordingIssue = nil
+                self?.recordingCheck = nil
+                self?.showCheckResult = false
+            }
+            self?.refresh(force: true)
+        }
+        replay.checkedFrames = { [weak self] count in
+            self?.recordingCheck = "Screen check passed · \(count) frames captured and cleared"
+            self?.showCheckResult = true
+            self?.refresh(force: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                self?.showCheckResult = false
+                self?.refresh(force: true)
+            }
+        }
+        // A system consent sheet may still be on screen when enumeration
+        // returns an error. Never cover it with another modal.
+        replay.problem = { [weak self] message in
+            self?.recordingIssue = message
+            self?.refresh(force: true)
         }
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
                      NSWorkspace.sessionDidResignActiveNotification] {
@@ -96,6 +116,9 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         update.tolerance = 0.1
         timer = update
         RunLoop.main.add(update, forMode: .common)
+        if CommandLine.arguments.dropFirst().elementsEqual(["--check-recording"]) {
+            checkRecording()
+        }
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
@@ -153,13 +176,26 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         if current.enabled {
             switch replay.phase {
             case .off:
+                if let recordingIssue {
+                    _ = add(recordingIssue)
+                    if replay.needsAccess {
+                        _ = add("Open Screen Recording Settings…", #selector(recordingSettings))
+                    }
+                    menu.addItem(.separator())
+                }
                 _ = add("Share replay with connected agents")
                 _ = add("Record Screen · Last 5 Minutes", #selector(toggleRecording))
                 _ = add("Record Screen with Microphone", #selector(recordWithMic))
                 _ = add("Share a Display Once…", #selector(shareDisplayOnce))
+                _ = add("Check Screen Recording · 4s, Private", #selector(checkRecording))
+                if let recordingCheck { _ = add(recordingCheck) }
             case .starting:
                 _ = add("Cancel Recording", #selector(discardRecording))
             case .recording, .paused:
+                if replay.checking {
+                    _ = add("Cancel Private Screen Check", #selector(discardRecording))
+                    break
+                }
                 let paused = replay.phase == .paused
                 _ = add(replay.microphone ? "Screen + Microphone" : "Screen Only")
                 _ = add(paused ? "Resume Recording" : "Pause Recording", #selector(toggleRecording))
@@ -251,9 +287,20 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         refresh(force: true)
     }
 
+    @objc private func recordingSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    @objc private func checkRecording() {
+        guard replay.phase == .off, access.enabled, !checkRequested else { return }
+        checkRequested = true
+        defer { checkRequested = false }
+        panel.pill.checkRecordButton()
+    }
     @objc private func toggleRecording() {
         switch replay.phase {
-        case .off: showPill(); replay.start(microphone: false)
+        case .off: showPill(); replay.start(microphone: false, diagnostic: checkRequested)
         case .recording: replay.pause(finish: false)
         case .paused: replay.resume()
         default: break
@@ -351,16 +398,20 @@ final class Controls: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         replay.tick()
         if !force && next == state && previous == replay.elapsed { return }
         state = next
-        panel.pill.update(next, drawing: drawing, duration: Int(marker.duration), error: issue,
+        let problem = next.enabled ? recordingIssue : nil
+        let label = problem == nil ? nil : (replay.needsAccess ? "Allow" : "Failed")
+        let result = next.enabled && showCheckResult ? recordingCheck : nil
+        panel.pill.update(next, drawing: drawing, duration: Int(marker.duration), error: issue ?? label,
                           liveStatus: live.active ? live.status : nil, replay: replay.phase,
-                          seconds: replay.elapsed, microphone: replay.microphone)
+                          seconds: replay.elapsed, microphone: replay.microphone,
+                          recordingIssue: problem, checking: replay.checking, checkResult: result)
         card.display(live, near: panel)
         let symbol = replay.phase == .recording ? "record.circle" : live.active ? "waveform" : drawing ? "pencil.tip" : (!next.enabled ? "pause.circle" :
             (!next.recent.isEmpty ? "record.circle.fill" : "cursorarrow.rays"))
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "PointDesk")
         image?.isTemplate = true
         status.button?.image = image
-        status.button?.toolTip = "PointDesk · " + next.detail
+        status.button?.toolTip = "PointDesk · " + (problem ?? result ?? next.detail)
     }
 
     @objc private func toggleAccess() {

@@ -6,6 +6,7 @@ import Darwin
 final class ReplayStore: @unchecked Sendable {
     let access: Access
     let microphone: Bool
+    private let diagnostic: Bool
     let folder: URL
     private let lock = NSLock()
     private var index = ReplayTimeline()
@@ -18,7 +19,9 @@ final class ReplayStore: @unchecked Sendable {
     private let clock: () -> Double
     static let retention = 300.0
 
-    init(access: Access, microphone: Bool, clock: @escaping () -> Double = { ReplayMedia.now }) throws {
+    init(access: Access, microphone: Bool, diagnostic: Bool = false,
+         clock: @escaping () -> Double = { ReplayMedia.now }) throws {
+        self.diagnostic = diagnostic
         self.access = access
         self.microphone = microphone
         self.clock = clock
@@ -39,7 +42,7 @@ final class ReplayStore: @unchecked Sendable {
             let start = clock()
             epoch = start
             lastStop = nil
-            state = "recording"
+            state = "starting"
             return start - elapsed
         }
     }
@@ -54,8 +57,13 @@ final class ReplayStore: @unchecked Sendable {
         }
     }
 
-    func append(_ packet: ReplayPacket) {
-        lock.withLock { if state == "recording" { index.append(packet) } }
+    @discardableResult func append(_ packet: ReplayPacket) -> Bool {
+        lock.withLock {
+            guard (state == "starting" && epoch != nil) || state == "recording",
+                  index.append(packet) else { return false }
+            state = "recording"
+            return true
+        }
     }
     func append(_ audio: ReplaySound) {
         lock.withLock { if state == "recording" && microphone { index.append(audio) } }
@@ -98,6 +106,7 @@ final class ReplayStore: @unchecked Sendable {
     }
 
     func response(_ body: Data) throws -> Data {
+        guard !diagnostic else { throw ReplayFailure("Recording check is private.") }
         let query = try JSONDecoder().decode(ReplayQuery.self, from: body)
         let (history, time, phase, session) = try lock.withLock { () throws -> (ReplayTimeline, Double, String, Int) in
             guard state != "off", access.enabled,
