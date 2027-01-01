@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Vision
 import ApplicationServices
 import Carbon.HIToolbox
 import CryptoKit
@@ -101,12 +102,15 @@ struct Frame {
 struct Request: Decodable {
     let op: String
     let app, target, display, action, button, key, text, window, label: String?
-    let width, height, x, y, lines, count: Int?
-    let background, captureProgress: Bool?
     let role: String?
     let scope: ControlScope?
     let pageGuard: String?
     let current, stayMinimized: Bool?
+    let width, height, x, y, lines, count: Int?
+    let background, live, openFirst, timings, captureProgress: Bool?
+    let labels: [String]?
+    let expectedURL: String?
+    let jpeg: String?
 
     func plainText() throws -> String {
         guard let text = text, (1...512).contains(text.utf16.count),
@@ -116,6 +120,55 @@ struct Request: Decodable {
             throw SnapshotError("Expected 1 to 512 plain UTF-16 units without control characters.")
         }
         return text
+    }
+}
+
+// The helper processes one request at a time on the main actor. Aggregate
+// repeated stages so no key, label, pointer location or inter-key trace leaves it.
+@MainActor
+enum RequestClock {
+    enum Phase: String { case lookup, verify, dispatch, confirm, source, frame, encode }
+    enum Scan: String { case truncated, missing, ambiguous, unique }
+    static var scan: Scan?
+    private static var start: Double?
+    private static var previous = 0.0
+    private static var phase: Phase?
+    private static var totals = [String: Double]()
+    private static var pressed = 0
+
+    static func begin() {
+        start = ProcessInfo.processInfo.systemUptime
+        totals.removeAll(keepingCapacity: true)
+        pressed = 0
+        scan = nil
+    }
+
+    static func enter(_ next: Phase?) {
+        guard let start else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let phase {
+            totals[phase.rawValue + "_ms", default: 0] += (now - previous) * 1000
+        }
+        if next == .dispatch && totals["first_dispatch_ms"] == nil {
+            totals["first_dispatch_ms"] = (now - start) * 1000
+        }
+        previous = now
+        phase = next
+    }
+
+    static func buttonConfirmed() {
+        if start != nil { pressed += 1 }
+    }
+
+    static func finish() -> JSON? {
+        guard let began = start else { return nil }
+        enter(nil)
+        start = nil
+        var result: JSON = totals
+        result["execute_ms"] = (previous - began) * 1000
+        if let scan { result["control_scan"] = scan.rawValue }
+        if pressed > 0 { result["pressed"] = pressed }
+        return result
     }
 }
 
@@ -325,15 +378,16 @@ extension Frame {
     }
 
     @MainActor
-    static func capture(progress: Bool = false) async throws -> JSON {
-        func stage(_ name: String) throws {
-            // Optional progress markers let the parent identify a stalled
-            // capture without logging any window or image data.
+    static func capture(live: Bool = false, progress: Bool = false) async throws -> JSON {
+        func stage(_ phase: RequestClock.Phase) throws {
+            RequestClock.enter(phase)
+            // Negotiated with the local stdio transport only. This lets it
+            // identify a stalled stage even when macOS never calls back.
             if progress {
-                try FileHandle.standardOutput.write(contentsOf: Data("@\(name)\n".utf8))
+                try FileHandle.standardOutput.write(contentsOf: Data("@\(phase.rawValue)\n".utf8))
             }
         }
-        try stage("source")
+        try stage(.source)
         guard CGPreflightScreenCaptureAccess() else {
             throw SnapshotError("Screen recording access is unavailable for this process.")
         }
@@ -345,7 +399,12 @@ extension Frame {
         #if POINTDESK_FIXTURE_ONLY
         let filter = try sampleFilter(content, display: display)
         #else
-        let filter = SCContentFilter(display: display, excludingWindows: [])
+        // Keep the freehand ink, but avoid reading our own conversation back into Live.
+        let controls = content.windows.filter {
+            live && $0.owningApplication?.bundleIdentifier == "local.pointdesk.controls" &&
+                $0.windowLayer == NSWindow.Level.statusBar.rawValue
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: controls)
         #endif
         let config = SCStreamConfiguration()
         let bounds = screen.bounds
@@ -368,9 +427,9 @@ extension Frame {
         guard bounds.contains(sample) else {
             throw SnapshotError("Pointer changed displays. Request a new snapshot.")
         }
-        try stage("frame")
+        try stage(.frame)
         let image = try await SingleFrame().read(filter, config)
-        try stage("encode")
+        try stage(.encode)
         let current = Foreground(windows: Window.list())
         guard current.app == front.app, current.target == front.target,
               CGDisplayBounds(screen.id) == bounds else {
@@ -414,14 +473,27 @@ enum Input {
 
     static func idle() throws {
         let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
-        guard !IsSecureEventInputEnabled(),
-              CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty,
-              !(0..<32).contains(where: { index in
-                  guard let button = CGMouseButton(rawValue: UInt32(index)) else { return false }
-                  return CGEventSource.buttonState(.combinedSessionState, button: button)
-              }) else {
-            throw SnapshotError("Secure input is active or a modifier or mouse button is held.")
+        if IsSecureEventInputEnabled() { throw SnapshotError("Secure keyboard input is active.") }
+        if !CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty {
+            throw SnapshotError("A modifier key is down. Release it before sending input.")
         }
+        for index in 0..<32 {
+            if let button = CGMouseButton(rawValue: UInt32(index)),
+               CGEventSource.buttonState(.combinedSessionState, button: button) {
+                throw SnapshotError("A mouse button is down. Release it before sending input.")
+            }
+        }
+    }
+
+    // A brief click or key chord may overlap a voice request. Wait for it to
+    // end before targeting a window, without repeating any dispatched event.
+    static func waitForIdle() async throws {
+        for _ in 0..<10 {
+            if IsSecureEventInputEnabled() { break }
+            do { try idle(); return }
+            catch { try await Task.sleep(nanoseconds: 45_000_000) }
+        }
+        try idle()
     }
 
     static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -577,6 +649,7 @@ enum Input {
 
     @MainActor
     static func perform(_ request: Request) throws -> JSON {
+        RequestClock.enter(.verify)
         guard permitted, CGPreflightScreenCaptureAccess() else {
             throw SnapshotError("Accessibility, input posting and screen recording must be available.")
         }
@@ -598,6 +671,7 @@ enum Input {
             let button: CGMouseButton = right ? .right : .left
             for click in 1...count {
                 if click == 2 {
+                    RequestClock.enter(.verify)
                     _ = try resolve(request)
                     try idle()
                 }
@@ -607,6 +681,7 @@ enum Input {
                                  mouseCursorPosition: point, mouseButton: button)
                 down?.setIntegerValueField(.mouseEventClickState, value: Int64(click))
                 up?.setIntegerValueField(.mouseEventClickState, value: Int64(click))
+                RequestClock.enter(.dispatch)
                 try post(down, up)
             }
         case "scroll":
@@ -616,6 +691,7 @@ enum Input {
             let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
                                 wheel1: -Int32(lines), wheel2: 0, wheel3: 0)
             event?.location = point
+            RequestClock.enter(.dispatch)
             try post(event)
         case "key", "shortcut":
             let keys = ["enter": kVK_Return, "escape": kVK_Escape, "tab": kVK_Tab,
@@ -632,12 +708,14 @@ enum Input {
             }
             var flags: CGEventFlags = shortcut ? [.maskCommand] : []
             if key == "redo" { flags.insert(.maskShift) }
+            RequestClock.enter(.dispatch)
             try post(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true),
                      CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false),
                      flags: flags)
         case "type":
             let text = try request.plainText()
             // Write the selection on the verified field, never the clipboard or global key stream.
+            RequestClock.enter(.dispatch)
             guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString,
                                                 text as CFString) == .success else {
                 throw SnapshotError("That field does not support accessible text insertion.")
@@ -675,7 +753,9 @@ enum Helper {
                     "capture": CGPreflightScreenCaptureAccess(), "control": Input.permitted,
                     "accessibility": AXIsProcessTrusted(), "post_events": CGPreflightPostEventAccess()]
         case "capture":
-            return try await Frame.capture(progress: request.captureProgress == true)
+            return try await Frame.capture(live: request.live == true, progress: request.captureProgress == true)
+        case "locate":
+            return try LabelLocator.find(request)
         case "act":
             return try Input.perform(request)
         case "workspace":
@@ -699,20 +779,24 @@ enum Helper {
             print(trusted ? "Accessibility already granted." : "Accessibility requested. Approval is pending.")
             return
         }
+        // Keep the main thread free for AppKit notifications between commands.
+        // No polling, capture or input until a complete request arrives.
         let persistent = CommandLine.arguments.dropFirst().first == "--stdio"
         repeat {
             guard let line = await Task.detached(operation: { readLine() }).value else { return }
             var result: JSON
             do {
                 let request = try JSONDecoder().decode(Request.self, from: Data(line.utf8))
+                if persistent && request.timings == true { RequestClock.begin() }
                 result = try await execute(request)
             } catch {
                 result = ["error": error.localizedDescription]
             }
+            if let stats = RequestClock.finish() { result["_timings"] = stats }
             guard var output = try? JSONSerialization.data(withJSONObject: result, options: [.withoutEscapingSlashes])
             else { return }
             output.append(10)
-            FileHandle.standardOutput.write(output)
+            do { try FileHandle.standardOutput.write(contentsOf: output) } catch { return }
         } while persistent
     }
 }
@@ -797,12 +881,133 @@ enum Workspace {
         config.addsToRecentItems = false
         config.allowsRunningApplicationSubstitution = false
         do {
+            RequestClock.enter(.dispatch)
             let started = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
             guard started.bundleIdentifier == id else { throw unavailable }
+            if !background { return try await confirmFront(started) }
             return ["ok": true, "requested_background": background]
         } catch {
             throw SnapshotError("macOS could not open this application without additional interaction.")
         }
+    }
+
+    // A request to activate may be accepted even when macOS keeps the app
+    // hidden or only a minimized window exists. Report the observed outcome.
+    static func foreground(_ app: NSRunningApplication, window: AXUIElement? = nil) -> Bool {
+        let pid = app.processIdentifier
+        guard !app.isTerminated, !app.isHidden,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let front = Window.list().first(where: { $0.pid == pid && $0.layer == 0 })
+        else { return false }
+        guard let window else { return true }
+        guard let focused = try? Input.element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute),
+              CFEqual(window, focused), let bounds = Input.frame(focused) else { return false }
+        return Input.matches(bounds, front.bounds)
+    }
+
+    static func confirmFront(_ app: NSRunningApplication, window: AXUIElement? = nil) async throws -> JSON {
+        RequestClock.enter(.confirm)
+        for _ in 0..<24 {
+            if foreground(app, window: window) {
+                return ["ok": true, "front": true, "app": app.bundleIdentifier ?? ""]
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw SnapshotError("No visible foreground window confirmed. Check windows and minimized state.")
+    }
+
+    static func activate(_ app: NSRunningApplication, entry: Entry?) async throws -> JSON {
+        RequestClock.enter(.verify)
+        try await Input.waitForIdle()
+        guard !app.isTerminated else { throw unavailable }
+        RequestClock.enter(.dispatch)
+        if app.isHidden { _ = app.unhide() }
+        var selected = entry
+        if selected == nil && AXIsProcessTrusted(),
+           let choices = try? windows(app), !choices.isEmpty && choices.allSatisfy({ $0.minimized }) {
+            selected = choices.first
+        }
+        if let selected {
+            if selected.minimized {
+                guard AXUIElementSetAttributeValue(selected.element, kAXMinimizedAttribute as CFString,
+                                                   kCFBooleanFalse) == .success else { throw refused }
+            }
+            _ = AXUIElementPerformAction(selected.element, kAXRaiseAction as CFString)
+        }
+        if !foreground(app, window: selected?.element) { _ = app.activate(options: []) }
+        return try await confirmFront(app, window: selected?.element)
+    }
+
+    static func searchURL(_ text: String) throws -> URL {
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty,
+              var parts = URLComponents(string: "https://search.brave.com/search") else {
+            throw SnapshotError("Supply the words to search for.")
+        }
+        parts.queryItems = [URLQueryItem(name: "q", value: text)]
+        // Form decoders would otherwise treat literal plus signs as spaces.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = parts.url else { throw SnapshotError("Invalid query.") }
+        return url
+    }
+
+    static func searchMatches(_ raw: String, query: String) -> Bool {
+        let input = raw.contains("://") ? raw : "https://" + raw
+        guard let parts = URLComponents(string: input.replacingOccurrences(of: "+", with: "%20")),
+              parts.scheme == "https", parts.host == "search.brave.com", parts.path == "/search",
+              parts.user == nil else { return false }
+        return parts.queryItems?.filter { $0.name == "q" }.map { $0.value } == [query]
+    }
+
+    static func searchVisible(_ app: NSRunningApplication, query: String) -> Bool {
+        let pid = app.processIdentifier
+        guard AXIsProcessTrusted(), foreground(app),
+              let focused = try? Input.element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
+        else { return false }
+        if let document = Input.attribute(focused, kAXDocumentAttribute) as? String,
+           searchMatches(document, query: query) { return true }
+        let current = Entry(number: nil, element: focused, id: "", title: "", minimized: false)
+        guard let field = try? addressField(current, pid: pid),
+              let value = Input.attribute(field, kAXValueAttribute) as? String else { return false }
+        return searchMatches(value, query: query)
+    }
+
+    static func search(_ id: String, text: String, background: Bool) async throws -> JSON {
+        let address = try searchURL(text)
+        let targets = NSWorkspace.shared.urlsForApplications(toOpen: address)
+            .filter { Bundle(url: $0)?.bundleIdentifier == id }
+        let active = running().filter { $0.bundleIdentifier == id }
+        let matches = targets.filter { target in
+            active.isEmpty || active.contains { $0.bundleURL?.standardizedFileURL == target.standardizedFileURL }
+        }
+        guard matches.count == 1, let browser = matches.first, active.count <= 1 else {
+            throw SnapshotError("No unique registered browser for that app ID.")
+        }
+        try await Input.waitForIdle()
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = !background
+        config.promptsUserIfNeeded = false
+        config.addsToRecentItems = false
+        config.allowsRunningApplicationSubstitution = false
+        let app: NSRunningApplication
+        do {
+            RequestClock.enter(.dispatch)
+            app = try await NSWorkspace.shared.open([address], withApplicationAt: browser, configuration: config)
+        } catch {
+            throw SnapshotError("macOS did not confirm opening the search. Check the browser before repeating it.")
+        }
+        guard app.bundleIdentifier == id else { throw unavailable }
+        RequestClock.enter(.confirm)
+        var verified = false
+        if !background {
+            for _ in 0..<10 {
+                try await Task.sleep(nanoseconds: 115_000_000)
+                if searchVisible(app, query: text) { verified = true; break }
+            }
+        }
+        let front = foreground(app)
+        return ["ok": true, "app": id, "submitted": true, "front": front,
+                "search_url_confirmed": verified && front,
+                "note": "Search URL sent to browser. Page contents have not been checked. Do not submit again."]
     }
 
     static func windows(_ app: NSRunningApplication) throws -> [Entry] {
@@ -929,6 +1134,171 @@ enum Workspace {
             queue.append(contentsOf: children.prefix(space).map { ($0, web) })
         }
         return (results, truncated)
+    }
+
+    // Browser chrome is outside the page. Never treat a web input with a
+    // matching label, or a field in an unrelated tab, as the omnibox.
+    static func addressField(_ window: Entry, pid: pid_t) throws -> AXUIElement {
+        var pending = [window.element], matches: [AXUIElement] = []
+        var index = 0
+        while index < pending.count {
+            let item = pending[index]
+            index += 1
+            let role = Input.attribute(item, kAXRoleAttribute) as? String
+            guard let role, role != "AXWebArea", role != kAXSheetRole, role != kAXMenuRole,
+                  role != kAXWindowRole || CFEqual(item, window.element) else { continue }
+            if [kAXTextFieldRole, kAXComboBoxRole].contains(role),
+               Input.label(item) == "Address and search bar",
+               !Input.protectedControl(item, role: role),
+               Input.attribute(item, kAXEnabledAttribute) as? Bool != false {
+                try Input.validate(item, pid: pid, window: window.element, scope: .toolbar)
+                matches.append(item)
+                continue
+            }
+            let children = Input.attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            guard children.count <= 2048 - pending.count else { throw unavailable }
+            pending.append(contentsOf: children)
+        }
+        guard matches.count == 1, let field = matches.first else {
+            throw SnapshotError("Cannot identify a unique browser address bar. No input sent.")
+        }
+        return field
+    }
+
+    static func extensionsURL(_ value: String?) -> Bool {
+        guard let value else { return false }
+        return ["brave://extensions", "brave://extensions/", "chrome://extensions", "chrome://extensions/"].contains(value)
+    }
+
+    static func newTabAddress(_ address: String?) -> Bool {
+        guard let address else { return false }
+        return ["", "brave://newtab/", "chrome://newtab/", "brave://newtab", "chrome://newtab"].contains(address)
+    }
+
+    // Report only the requested page's signals. Other URLs and installed
+    // extension names never leave the helper.
+    static func extensionState(_ app: NSRunningApplication, _ window: Entry, _ field: AXUIElement) -> JSON {
+        let address = Input.attribute(field, kAXValueAttribute) as? String
+        let document = Input.attribute(window.element, kAXDocumentAttribute) as? String
+        let pending = extensionsURL(address)
+        let blank = newTabAddress(address) && window.title.hasPrefix("New Tab")
+        var result: JSON = ["front": app.isActive, "address_matches": pending,
+                            "empty_new_tab": blank, "developer_mode_visible": false,
+                            "cards_visible": false, "loaded": false]
+        guard pending || extensionsURL(document) else { return result }
+        // A pending address alone does not establish a committed page.
+        guard extensionsURL(document) || window.title.hasPrefix("Extensions") else { return result }
+        var queue = [window.element], index = 0
+        var developer = false, details = 0, remove = 0
+        while index < queue.count && index < 1600 {
+            let item = queue[index]
+            index += 1
+            guard let role = Input.attribute(item, kAXRoleAttribute) as? String,
+                  role != kAXMenuRole, role != kAXSheetRole else { continue }
+            if [kAXButtonRole, kAXCheckBoxRole, "AXSwitch", kAXStaticTextRole].contains(role) {
+                let name = Input.label(item) ?? (Input.attribute(item, kAXValueAttribute) as? String) ?? ""
+                if name == "Developer mode" { developer = true }
+                if role == kAXButtonRole && name == "Details" { details += 1 }
+                if role == kAXButtonRole && name == "Remove" { remove += 1 }
+                if developer && details > 0 && remove > 0 { break }
+            }
+            if let children = Input.attribute(item, kAXChildrenAttribute) as? [AXUIElement] {
+                queue.append(contentsOf: children.prefix(1600 - queue.count))
+            }
+        }
+        result["developer_mode_visible"] = developer
+        result["cards_visible"] = details > 0 && remove > 0
+        result["loaded"] = true
+        return result
+    }
+
+    static func browserAddress(_ request: Request, app: NSRunningApplication, window: Entry) async throws -> JSON {
+        guard app.bundleIdentifier == "com.brave.Browser" else { throw unavailable }
+        let pid = app.processIdentifier
+        let field = try addressField(window, pid: pid)
+        let expected = request.expectedURL
+        if request.action == "enter" {
+            guard let expected, let url = URLComponents(string: expected),
+                  extensionsURL(expected) || (["http", "https"].contains(url.scheme?.lowercased() ?? "") &&
+                    url.host?.isEmpty == false && url.user == nil && url.password == nil &&
+                    !expected.contains("\\") && expected.rangeOfCharacter(from: .whitespacesAndNewlines) == nil)
+            else { throw SnapshotError("An exact HTTP(S) or extensions address is required.") }
+        } else if expected != nil { throw unavailable }
+        let isExtensions = expected == nil || extensionsURL(expected)
+        func matchesAddress() -> Bool {
+            let actual = Input.attribute(field, kAXValueAttribute) as? String
+            return isExtensions ? extensionsURL(actual) : actual == expected
+        }
+        var status = isExtensions ? extensionState(app, window, field) : ["address_matches": matchesAddress()]
+        if request.action == "extensions" { return status }
+        if status["loaded"] as? Bool == true {
+            status["ok"] = true
+            status["input_sent"] = false
+            return status
+        }
+        // Opening is limited to the exact address the user supplied or a
+        // blank new tab. Never replace another draft or press Return blindly.
+        let canFill = request.action == "open_extensions" && status["empty_new_tab"] as? Bool == true
+        guard status["address_matches"] as? Bool == true || canFill
+        else { throw SnapshotError("The address bar contains something else. No input sent.") }
+        RequestClock.enter(.verify)
+        let root = AXUIElementCreateApplication(pid)
+        let storage = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pointdesk")
+        func check(_ requireFocus: Bool) throws {
+            try Input.idle()
+            guard !["paused", "disabled"].contains(where: {
+                FileManager.default.fileExists(atPath: storage.appendingPathComponent($0).path)
+            }), !app.isTerminated, app.isActive, app.bundleIdentifier == "com.brave.Browser",
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let focused = try? Input.element(root, kAXFocusedWindowAttribute),
+                  CFEqual(focused, window.element), Input.ordinaryWindow(focused),
+                  CFEqual(try addressField(window, pid: pid), field)
+            else { throw SnapshotError("Brave is no longer the verified front window. No Return sent.") }
+            if requireFocus {
+                guard let control = try? Input.element(root, kAXFocusedUIElementAttribute),
+                      CFEqual(control, field) else {
+                    throw SnapshotError("Brave did not confirm focus on the address bar. No Return sent.")
+                }
+            }
+        }
+        guard Input.permitted else { throw protected }
+        try check(false)
+        if Input.attribute(field, kAXFocusedAttribute) as? Bool != true {
+            guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+            else { throw SnapshotError("Could not focus the address bar. No Return sent.") }
+        }
+        try check(true)
+        if canFill {
+            guard newTabAddress(Input.attribute(field, kAXValueAttribute) as? String),
+                  (Input.attribute(window.element, kAXTitleAttribute) as? String)?.hasPrefix("New Tab") == true,
+                  AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "brave://extensions/" as CFString) == .success
+            else { throw SnapshotError("The new tab changed. No Return sent.") }
+        }
+        try check(true)
+        guard matchesAddress(),
+              let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Return), keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Return), keyDown: false)
+        else { throw SnapshotError("Address changed. No Return sent.") }
+        try Input.idle()
+        guard app.isActive, let last = try? Input.element(root, kAXFocusedUIElementAttribute),
+              CFEqual(last, field), matchesAddress() else {
+            throw SnapshotError("The address field changed. No Return sent.")
+        }
+        RequestClock.enter(.dispatch)
+        down.flags = []
+        up.flags = []
+        down.postToPid(pid)
+        up.postToPid(pid)
+        if !isExtensions { return ["ok": true, "input_sent": true] }
+        RequestClock.enter(.confirm)
+        // One dispatch. Check the result without reading a different window.
+        try await Task.sleep(nanoseconds: 550_000_000)
+        var answer: JSON = ["ok": true, "input_sent": true, "loaded": false]
+        if let current = try? select(windows(app), id: window.id), CFEqual(current.element, window.element),
+           let bar = try? addressField(current, pid: pid) {
+            answer.merge(extensionState(app, current, bar)) { _, new in new }
+        }
+        return answer
     }
 
     // A helper process retains real AX references. Matching a URL or the
@@ -1078,6 +1448,10 @@ enum Workspace {
         }
         let (items, partial) = controls(window, pid: app.processIdentifier, scope: scope,
                                         label: request.label, role: role)
+        if partial { RequestClock.scan = .truncated }
+        else if request.label != nil {
+            RequestClock.scan = items.isEmpty ? .missing : (items.count == 1 ? .unique : .ambiguous)
+        }
         if request.action == "controls" {
             try verifyPage(window)
             var result: JSON = ["controls": items.map { ["label": $0.label, "role": $0.role] },
@@ -1095,6 +1469,7 @@ enum Workspace {
         guard items.count == 1 else {
             throw SnapshotError("Multiple enabled controls match this role and label. No input sent.")
         }
+        RequestClock.enter(.verify)
         let current = try select(windows(app), id: window.id)
         guard CFEqual(window.element, current.element), !app.isTerminated,
               let currentRole = Input.attribute(control.element, kAXRoleAttribute) as? String,
@@ -1107,6 +1482,7 @@ enum Workspace {
             FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
         }) else { throw SnapshotError("PointDesk input stopped locally.") }
         try Input.idle()
+        RequestClock.enter(.dispatch)
         if request.action == "press" {
             guard AXUIElementPerformAction(control.element, kAXPressAction as CFString) == .success else {
                 throw refused
@@ -1123,12 +1499,99 @@ enum Workspace {
         return ["ok": true]
     }
 
+    // Resolve a fixed keypad once. Only exact, initially unique buttons may be
+    // pressed. Never search for a replacement if a control disappears mid-run.
+    static func pressSequence(_ request: Request, id: String) async throws -> JSON {
+        guard AXIsProcessTrusted(), let labels = request.labels, (1...32).contains(labels.count),
+              labels.allSatisfy({ !$0.isEmpty && $0.utf16.count <= 200 &&
+                  $0.rangeOfCharacter(from: .controlCharacters) == nil }) else {
+            throw SnapshotError("Expected up to 32 exact button labels and Accessibility access.")
+        }
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pointdesk")
+        func ready() throws {
+            guard !["paused", "disabled"].contains(where: {
+                FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
+            }) else { throw SnapshotError("PointDesk input stopped locally.") }
+            try Input.idle()
+        }
+        try ready()
+        let start = ProcessInfo.processInfo.systemUptime
+        let open = request.openFirst == true
+        var apps = running().filter { $0.bundleIdentifier == id }
+        let launching = apps.isEmpty && open
+        if launching {
+            guard request.window == nil else { throw unavailable }
+            _ = try await launch(id, background: false)
+            apps = running().filter { $0.bundleIdentifier == id }
+        }
+        guard apps.count == 1, let app = apps.first else { throw unavailable }
+        if open && !launching && !app.isActive {
+            _ = try await activate(app, entry: nil)
+        }
+        RequestClock.enter(.lookup)
+        let pid = app.processIdentifier
+        let rootApp = AXUIElementCreateApplication(pid)
+        var entries = try windows(app)
+        if launching {
+            for _ in 0..<12 where entries.isEmpty {
+                try await Task.sleep(nanoseconds: 40_000_000)
+                entries = try windows(app)
+            }
+        }
+        let window = try select(entries, id: request.window)
+        let (items, partial) = controls(window, pid: pid, role: "button")
+        let byLabel = Dictionary(grouping: items.filter { $0.role == "button" }, by: \.label)
+        let targets: [Control] = try labels.map { label in
+            guard !partial, let matches = byLabel[label], matches.count == 1, let item = matches.first
+            else { throw SnapshotError("A button was unavailable or ambiguous. No buttons pressed.") }
+            return item
+        }
+        let resolved = ProcessInfo.processInfo.systemUptime
+        var done = 0
+        do {
+            for target in targets {
+                RequestClock.enter(.verify)
+                try ready()
+                guard !app.isTerminated, app.bundleIdentifier == id,
+                      let current = Input.attribute(rootApp, kAXWindowsAttribute) as? [AXUIElement],
+                      current.contains(where: { CFEqual($0, window.element) }),
+                      Input.ordinaryWindow(window.element),
+                      let role = Input.attribute(target.element, kAXRoleAttribute) as? String,
+                      let test = control(target.element, role: role),
+                      test.label == target.label, test.role == "button" else { throw unavailable }
+                if open {
+                    guard app.isActive, let focused = try? Input.element(rootApp, kAXFocusedWindowAttribute),
+                          CFEqual(focused, window.element) else { throw unavailable }
+                }
+                try Input.validate(target.element, pid: pid, window: window.element)
+                try ready()
+                RequestClock.enter(.dispatch)
+                guard AXUIElementPerformAction(target.element, kAXPressAction as CFString) == .success
+                else { throw refused }
+                done += 1
+                RequestClock.buttonConfirmed()
+            }
+        } catch {
+            throw SnapshotError("Stopped with \(done) confirmed button presses. Check the result before further action. " +
+                                error.localizedDescription)
+        }
+        RequestClock.enter(nil)
+        let finished = ProcessInfo.processInfo.systemUptime
+        return ["ok": true, "pressed": done, "window": window.id, "app": id, "front": app.isActive,
+                "lookup_ms": Int((resolved-start)*1000), "buttons_ms": Int((finished-resolved)*1000)]
+    }
+
     static func perform(_ request: Request) async throws -> JSON {
+        RequestClock.enter(.lookup)
         if request.action == "list" { return inventory() }
         guard let id = request.app, id.contains("."), id.utf8.count <= 191, userApp(id),
               id.rangeOfCharacter(from: CharacterSet(charactersIn: ":/\\").union(.controlCharacters)) == nil
         else { throw protected }
+        if request.action == "press_sequence" { return try await pressSequence(request, id: id) }
         let candidates = running().filter { $0.bundleIdentifier == id }
+        if request.action == "search" {
+            return try await search(id, text: request.plainText(), background: request.background ?? false)
+        }
         if request.action == "launch", candidates.isEmpty {
             try Input.idle()
             return try await launch(id, background: request.background ?? true)
@@ -1156,10 +1619,10 @@ enum Workspace {
         // AX window enumeration and remain usable when no window is open.
         if request.action == "quit" || (request.action == "activate" && request.window == nil)
             || request.action == "launch" {
+            if request.action != "quit" { return try await activate(app, entry: nil) }
             try Input.idle()
-            guard !app.isTerminated else { throw unavailable }
-            let accepted = request.action == "quit" ? app.terminate() : app.activate(options: [])
-            guard accepted else { throw refused }
+            RequestClock.enter(.dispatch)
+            guard !app.isTerminated, app.terminate() else { throw refused }
             return ["ok": true, "requested": true]
         }
         guard AXIsProcessTrusted() else { throw SnapshotError("Accessibility permission is unavailable.") }
@@ -1170,27 +1633,34 @@ enum Workspace {
         if request.action == "windows" {
             return ["windows": entries.map { ["id": $0.id, "title": $0.title, "minimized": $0.minimized] as JSON }]
         }
-        try Input.idle()
+        if request.action == "activate" {
+            guard let window = request.window else { throw unavailable }
+            return try await activate(app, entry: select(entries, id: window))
+        }
+        if request.action == "extensions" || request.action == "open_extensions" || request.action == "enter" {
+            guard request.window != nil else { throw unavailable }
+            return try await browserAddress(request, app: app, window: select(entries, id: request.window))
+        }
+        // Let a short click or chord finish before scanning for a named
+        // control. interact() still verifies the window, control, local stop
+        // switches and idle state at dispatch. Never retry a sent action.
+        if request.action == "press" || request.action == "set_text" {
+            try await Input.waitForIdle()
+        } else if request.action != "controls" { try Input.idle() }
         guard !app.isTerminated else { throw unavailable }
         switch request.action {
-        case "activate":
-            guard let window = request.window else { throw unavailable }
-            let entry = try select(entries, id: window)
-            if entry.minimized {
-                guard AXUIElementSetAttributeValue(entry.element, kAXMinimizedAttribute as CFString,
-                                                   kCFBooleanFalse) == .success else { throw refused }
-            }
-            guard AXUIElementPerformAction(entry.element, kAXRaiseAction as CFString) == .success,
-                  app.activate(options: []) else { throw refused }
         case "minimize", "restore":
             let entry = try select(entries, id: request.window)
+            RequestClock.enter(.dispatch)
             guard AXUIElementSetAttributeValue(entry.element, kAXMinimizedAttribute as CFString,
                                                request.action == "minimize" ? kCFBooleanTrue : kCFBooleanFalse) == .success
             else { throw refused }
         case "close":
             let entry = try select(entries, id: request.window)
             let button = try Input.element(entry.element, kAXCloseButtonAttribute)
+            RequestClock.enter(.verify)
             try Input.validate(button, pid: app.processIdentifier, window: entry.element)
+            RequestClock.enter(.dispatch)
             guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { throw refused }
         case "controls", "press", "set_text":
             return try interact(request, app: app, window: select(entries, id: request.window))
@@ -1198,6 +1668,41 @@ enum Workspace {
             throw SnapshotError("Unsupported workspace action.")
         }
         return ["ok": true, "requested": true]
+    }
+}
+
+// The local voice session can resolve a spoken name on its reserved frame.
+// A label match is a proposed point only. All actual clicks go through Input.
+enum LabelLocator {
+    private static func normalize(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".…:"))
+    }
+
+    static func find(_ request: Request) throws -> JSON {
+        guard let label = request.label, !normalize(label).isEmpty,
+              let jpeg = request.jpeg, jpeg.utf8.count <= 16000000,
+              let data = Data(base64Encoded: jpeg),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              image.width == request.width, image.height == request.height,
+              max(image.width, image.height) <= 1920 else { throw SnapshotError("Invalid label or screenshot.") }
+        let job = VNRecognizeTextRequest()
+        job.recognitionLevel = .fast
+        job.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([job])
+        let wanted = normalize(label)
+        let hits = (job.results ?? []).filter {
+            guard let text = $0.topCandidates(1).first else { return false }
+            return normalize(text.string) == wanted
+        }
+        guard let match = hits.first, hits.count == 1 else {
+            throw SnapshotError(hits.isEmpty ? "I couldn't find that label. Point and say ‘click here’." :
+                                 "I see more than one match. Point and say ‘click here’.")
+        }
+        return ["x": Int(match.boundingBox.midX * CGFloat(image.width)),
+                "y": Int((1 - match.boundingBox.midY) * CGFloat(image.height))]
     }
 }
 

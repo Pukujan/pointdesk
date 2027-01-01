@@ -1,0 +1,126 @@
+"""Record real offscreen views. Replace only hardware and the profile location.
+Usage on the test Mac: run stage.py with proof and pass a unique run and preset here.
+All desktop traffic goes through an allowlisted forwarding proxy to one fixture.
+"""
+from pathlib import Path
+import os,sys,platform,shutil,plistlib,subprocess as sp,wave,json,tempfile
+src=Path(__file__).resolve().parent
+repo=src.parents[1]
+p=repo/'.build/matrix'
+target=Path((p/'proof-target').read_text())
+assert (target/'ready').exists() and not (target/'done').exists()
+name,model=sys.argv[1:3]
+window=name.startswith('window')
+assert name.isalnum() and model in {'nano','flash'}
+out=p/name
+out.mkdir(mode=0o700,exist_ok=False)
+app=out/'Voice Test.app/Contents'
+mac=app/'MacOS';mac.mkdir(parents=True)
+resources=app/'Resources'
+shutil.copytree(Path(sys.argv[3] if len(sys.argv)>3 else p/'dev/PointDesk.app')/'Contents/Resources',resources)
+assert (resources/'pointdesk-native').read_bytes()==(target/'bin/restricted-control').read_bytes()
+for item in ['restricted-control','pointdesk-native']:shutil.copy2(target/'bin'/item,resources/item)
+(app/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='Check',CFBundleName='Voice Test',CFBundlePackageType='APPL',CFBundleIdentifier='local.pointdesk.test.voice',LSBackgroundOnly=True)))
+def run(*args):sp.run(args,check=True,timeout=150)
+for key,text in [('motion','What changed in the video? Name the first and last colors in order.'),('task','In Dispatch Studio, set boxes to twenty six. Set units to thirteen. Press calculate.')]:
+ run('/usr/bin/say','-v','Samantha','-r','182','-o',out/(key+'.aiff'),text)
+ run('/usr/bin/afconvert','-f','WAVE','-d','LEI16@16000','-c','1',out/(key+'.aiff'),out/(key+'.wav'))
+ with wave.open(str(out/(key+'.wav')),'rb') as wav:(out/(key+'.pcm')).write_bytes(wav.readframes(wav.getnframes()))
+live=resources/'live'
+(live/'worker.cjs').rename(live/'implementation.cjs')
+with tempfile.TemporaryDirectory(prefix='pd-test-',dir='/tmp') as temp:
+ # Redirect only the demo runtime child to the private replay socket. No
+ # change to the parent's Octo lease tooling or the Mac's real PointDesk.
+ root=Path(temp)/'.pointdesk';root.mkdir(mode=0o700)
+ (live/'worker.cjs').write_text("""
+ const cp=require('node:child_process'),spawn=cp.spawn;
+ cp.spawn=(bin,args,opts)=>{
+   if(bin!=='/usr/bin/python3'||!args.includes('live-task'))throw Error('Only the scoped live worker is permitted');
+   return spawn(bin,args,{...opts,env:{...process.env,HOME:%s}})
+ };
+ require('./implementation.cjs').main(%s);
+ """%(json.dumps(temp),json.dumps(str(out/'assistant'))))
+ capture=(repo/'native/menu/ReplayCapture.swift').read_text()
+ capture=capture.replace('private let access = Access.shared','private let access = Access(root:URL(fileURLWithPath:'+json.dumps(str(root))+'))')
+ # Supply generated pixels in this isolated test executable only. Keep the
+ # production encoder, buffer, socket, review and stop code.
+ original=capture
+ capture=capture[:capture.index('        guard CGPreflight')] + '''
+        precondition(!microphone)
+        let config=SCStreamConfiguration()
+        config.width=480
+        config.height=270
+        let screen=NSView(frame:NSRect(x:0,y:0,width:480,height:270))
+ '''+'\n'+capture[capture.index('        if store == nil'):]
+ capture=capture[:capture.index('        let stream = SCStream(')] + '''
+        output.begin()
+ '''+'\n'+capture[capture.index('        phase = .recording'):]
+ if window:
+  capture=original[:original.index('        guard CGPreflight')]+'''
+        guard #available(macOS 14.4, *), !microphone, let tile=Self.testWindow, !tile.isKeyWindow else {throw ReplayFailure("Fixture unavailable")}
+        let sources=try await SCShareableContent.currentProcess
+        let matches=sources.windows.filter { $0.windowID==CGWindowID(tile.windowNumber) && $0.owningApplication?.processID==ProcessInfo.processInfo.processIdentifier }
+        guard matches.count==1 else { throw ReplayFailure("No unique test tile") }
+        let filter=SCContentFilter(desktopIndependentWindow:matches[0])
+        let screen=tile
+        let config=SCStreamConfiguration()
+        config.width=480
+        config.height=270
+        config.pixelFormat=kCVPixelFormatType_32BGRA
+        config.queueDepth=4
+        config.showsCursor=false
+        config.capturesAudio=false
+        config.minimumFrameInterval=CMTime(value:1,timescale:15)
+        try check(token)
+ '''+'\n'+original[original.index('        if store == nil'):]
+  capture=capture.replace('final class ReplaySession {','final class ReplaySession {\n    static var testWindow:NSPanel?')
+ capture=capture.replace('    func penUp(','''    func feed(_ image:CVPixelBuffer) {capture?.test(image)}
+    func exportDemo() throws {
+      guard let store else { fatalError() }
+      let query=Data(#"{"mode":"clip","seconds":6}"#.utf8)
+      let data=try store.response(query)
+      let result=try JSONSerialization.jsonObject(with:data) as! [String:Any]
+      try FileManager.default.copyItem(at:store.folder.appendingPathComponent(result["clip"] as! String),
+        to:Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("replay.mp4"))
+    }
+    func penUp(''').replace('    private func encode(','''    func test(_ image:CVPixelBuffer){
+      queue.sync{guard active else{return};latest=image;encode(image,at:ReplayMedia.now-origin)}
+    }
+    private func encode(''')
+ if window:
+  capture=capture.replace('func feed(_ image:CVPixelBuffer) {capture?.test(image)}','')
+  assert 'SCContentFilter(display' not in capture and 'SCShareableContent.currentProcess' in capture
+ else: assert 'SCStream(filter:' not in capture
+ assert 'CGRequestScreenCaptureAccess' not in capture
+ (out/'LabCapture.swift').write_text(capture)
+ shell=(repo/'tests/mac_voice_start.swift').read_text().split('        check(!profile()')[0]
+ shell=shell.replace('import WebKit','import WebKit\nimport CoreImage')
+ swift=shell+(src/'combined.swiftpart').read_text()
+ if window:
+  swift=swift.replace('        var sheet:', '''        let tile=NSPanel(contentRect:NSRect(x:0,y:70,width:480,height:270),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        tile.isReleasedWhenClosed=false;tile.ignoresMouseEvents=true;tile.hidesOnDeactivate=false
+        tile.title="PointDesk test tile";tile.isRestorable=false
+        let picture=NSImageView(frame:NSRect(x:0,y:0,width:480,height:270))
+        tile.contentView=picture;tile.level=NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.desktopWindow))-1);tile.orderBack(nil)
+        ReplaySession.testWindow=tile
+        defer{tile.orderOut(nil)}
+        var sheet:''').replace('replay.feed(pixels!)','check(ReplaySession.testWindow?.isKeyWindow==false && ReplaySession.testWindow?.isMainWindow==false,"isolated tile")')
+  swift=swift.replace('            replay.tick()', '            picture.image=sample;picture.displayIfNeeded();replay.tick()')
+  swift=swift.replace('The video source below is synthetic. PointDesk records it locally.', 'ScreenCaptureKit records only the test window. The image below is its source.')
+  # Keep this run read-only. The separate interaction movie verifies the native action.
+  swift=swift[:swift.index('        sample=nil;caption=')] + '''
+        try await pause(900)
+        buttons[2].performClick(nil)
+        check(replay.phase == .review && !live.active,"end preserves clip")
+        buttons[0].performClick(nil)
+        check(replay.phase == .off,"discard")
+        timer.invalidate();log("PASS")
+    }
+}
+'''
+ (out/'Demo.swift').write_text(swift)
+ files='Live LiveCard Pill Access Speech Transcription Setup ReplayBridge ReplayMedia ReplayTimeline Marker'.split()
+ run('xcrun','swiftc','-parse-as-library','-swift-version','5','-target',platform.machine()+'-apple-macosx14.0',*(repo/'native/menu'/(x+'.swift') for x in files),out/'Demo.swift',out/'LabCapture.swift','-o',mac/'Check')
+ run(mac/'Check',model,target)
+ saved=json.loads((out/'assistant/preferences.json').read_text())
+ assert saved['control'] and saved['visual']

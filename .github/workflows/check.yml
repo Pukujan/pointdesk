@@ -34,14 +34,26 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           codesign --verify --strict dist/PointDesk.app
-          xcrun lipo dist/PointDesk.app/Contents/MacOS/PointDesk -verify_arch arm64 x86_64
-          xcrun lipo dist/pointdesk-native -verify_arch arm64 x86_64
+          for arch in arm64 x86_64; do
+            xcrun lipo dist/PointDesk.app/Contents/MacOS/PointDesk -verify_arch "$arch"
+            xcrun lipo dist/pointdesk-native -verify_arch "$arch"
+          done
           xcrun swiftc -parse-as-library -swift-version 5 native/menu/Marker.swift tests/mac_marker.swift -o "$RUNNER_TEMP/marker"
           "$RUNNER_TEMP/marker"
           xcrun swiftc -parse-as-library -swift-version 5 native/menu/Access.swift tests/mac_access.swift -o "$RUNNER_TEMP/access"
           "$RUNNER_TEMP/access"
           xcrun swiftc -parse-as-library -swift-version 5 native/menu/Access.swift native/menu/Pill.swift tests/mac_pill.swift -o "$RUNNER_TEMP/pill"
           "$RUNNER_TEMP/pill"
+          xcrun swiftc -parse-as-library -swift-version 5 native/menu/Speech.swift tests/mac_speech.swift -o "$RUNNER_TEMP/speech"
+          "$RUNNER_TEMP/speech"
+          node --test tests/quick_tasks.test.cjs
+          xcrun swiftc -parse-as-library -swift-version 5 tests/mac_setup.swift -o "$RUNNER_TEMP/setup-preview"
+          mkdir -p "$RUNNER_TEMP/setup-screens"
+          "$RUNNER_TEMP/setup-preview" dist/PointDesk.app/Contents/Resources/setup "$RUNNER_TEMP/setup-screens"
+          xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
+            native/menu/Access.swift native/menu/Marker.swift native/menu/ReplayBridge.swift \
+            native/menu/ReplayMedia.swift native/menu/ReplayTimeline.swift tests/mac_replay.swift -o "$RUNNER_TEMP/replay"
+          python -B tests/mac_replay_mcp.py "$RUNNER_TEMP/replay" dist/pointdesk.pyz
       - name: Test Windows desktop companion
         if: runner.os == 'Windows'
         shell: pwsh

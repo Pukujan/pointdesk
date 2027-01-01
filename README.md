@@ -4,23 +4,75 @@
 
 Point at a button and ask your coding agent what it does. PointDesk returns one image of the display under the pointer, with a cyan ring at the spot. Your agent can use its existing project context to explain the UI or change the code.
 
-PointDesk is a local **MCP server over stdio** for macOS and Windows. It starts in view-only mode. You can enable foreground input, or add app and window control with workspace mode. Workspace mode lets you open apps, switch windows, and work with named buttons and fields without moving the pointer. Voice depends on the host forwarding speech to a tool-capable agent and supporting image responses.
+PointDesk includes a local **MCP server over stdio** for macOS and Windows. It starts in view-only mode. You can enable foreground input, or add app and window control with workspace mode. Workspace mode lets you open apps, switch windows, and work with named buttons and fields without moving the pointer. Voice over MCP depends on the host forwarding speech to a tool-capable agent and supporting image responses.
 
 Created by [Pujan Bajracharya](https://github.com/Pukujan). If PointDesk helps your project, a [link back](https://github.com/Pukujan/pointdesk) is appreciated.
 
 ![A synthetic frame with a cyan ring over one of six colored shapes](https://raw.githubusercontent.com/Pukujan/pointdesk/main/docs/example.jpg)
 
+## Two ways to use the Mac app
+
+**Quick tasks** lets you speak or type on your Mac. PointDesk shows replies as text. Choose ChatGPT to sign in through the browser or connect an OpenAI-compatible Chat Completions endpoint with its base URL, model ID and optional key. ChatGPT setup checks the models on the account and selects GPT-6 Luna when available. Plan usage and credits may apply. The app tests an API connection with a short request before saving it.
+
+**Coding and deeper analysis** connects an agent through MCP. Choose Codex or Gemini in Antigravity and review the access options before registering. Existing configurations are preserved. The agent owns the conversation and decides when to call tools. MCP and Quick tasks have separate histories.
+
+### Quick tasks on Mac
+
+Press the waveform to start voice. If you already have connections and haven't chosen a default, pick one and press **Start voice**. The waveform opens Live directly next time. **Quick Tasks with Keyboard** opens the same panel without turning on the mic. Use **Set up PointDesk** in the menu to change connections. The number beside **On** counts connected agents. Quick Tasks remembers its own model separately.
+
+Quick Tasks requires Node.js 20.11 or newer. Voice also uses macOS 26 with English (US) speech recognition installed. Speech stays on the Mac for transcription. The selected model receives question text, relevant chat context and any requested visual context. The microphone and any screen recording are separate choices.
+
+- Say “Remember that my project is Maple”, start a new chat and ask what your project is. Use Sessions to reopen a chat, Delete Current Chat to remove it and Memory to forget individual notes. The last six saved turns and up to 30 explicit notes supply context. Each connection keeps up to 50 chats of 50 turns. The current task also has temporary progress notes that clear when you change chats.
+- For a background task, name the app and its controls. For example, “In Dispatch Lab, set Boxes to 12, Units to 8, then press Calculate.” This example requires the disposable test app. PointDesk checks for a single window and unique controls, shares the task and relevant labels with the provider when planning is needed, and displays up to 24 proposed actions. Check values and capitalization before choosing **Run**. A successfully pressed button alone cannot confirm the final result.
+- Enabling Mac actions also allows direct commands like “Open Calculator” to run immediately. Say “Stop”, press **Stop** or type a new request to interrupt. Already dispatched input can still finish. Background browser tasks need the MCP browser tools and a verified tab connection.
+- New Quick Tasks connections start with **Allow requested Mac actions** and **Share images when I ask about the screen or replay** checked. Review those choices before saving. Each connection remembers your choices. Use the three links in setup to review Screen Recording, Microphone and Accessibility in macOS.
+- With sharing enabled, “What's on my screen?” can send the display under the pointer to the selected model. “What changed in the video?” uses up to four ordered frames from your recording, normally from the last five seconds. “What did I circle?” retrieves the recorded pen mark. If replay is unavailable, PointDesk asks for a recording. These questions require a provider that accepts images. No video stream or microphone audio goes to the Quick Tasks provider.
+- PointDesk saves eligible text conversations, API credentials and OAuth tokens in user-only files under `~/.pointdesk/assistant`. These files use filesystem permissions and do not use Keychain. The chat history skips screen turns and app input. Removing a connection leaves its local history.
+
+The setup scene is adapted from [Opensky](https://github.com/saadkamal/opensky/tree/5a99f75c46dd0f80e3e13f8b35ebadc15e056ae8/app). Its MIT license and attribution are in the Mac app’s `Contents/Resources/setup` folder.
+
 ## Floating controls and disappearing ink
 
 Open **PointDesk.app** on Mac or **PointDesk.exe** on Windows. These optional controls come with the release. The Mac app can live in Applications. The server installer only copies the Python archive and native helper. Connect a client using the instructions below. Each client starts its own server.
 
-- **Start** allows PointDesk requests. **Stop** blocks new captures, app inspection and input across version 0.3 clients on this account. It also clears the next action reservation. An action that was already sent may finish. Stopping survives relaunch. An older connection needs to reload the new runtime before it supports all controls.
+- **Start** allows PointDesk requests. **Stop Agent Access** in the menu blocks new captures, app inspection and input on this account. It also clears the next action reservation. An action that was already sent may finish. Stopping survives relaunch. An older connection needs to reload the new runtime before it supports all controls.
 - **Ready** means access is enabled and no current client is reporting a connection. Open the menu to see connected clients and modes. The Mac panel shows a count and briefly lights up for a snapshot, inspection or control request, including attempts an application declines.
 - **Draw** by pressing the pencil or Control–Option–D on Mac, or Pen or Ctrl+Alt+D on Windows. Drag anywhere on a display. Press Escape, right-click, or toggle the pen to finish and use the app underneath. Choose **10, 15 or 20 seconds** from the Mac ellipsis or the Windows tray menu. Each part of the stroke fades on its own timer. Clear Marks removes all ink immediately.
-- Say “Look at what I circled” before the mark fades. Keep your pointer on that display. Drawing alone never sends an image. The agent needs to request a snapshot while the mark is visible. The pen also works with access stopped.
+- In on-demand mode, say “Look at what I circled” before the mark fades. Keep your pointer on that display. Drawing alone never sends an image. The agent needs to request a snapshot while the mark is visible. The pen also works with access stopped.
 - Drag the left side to move the controls. **×** hides them. Click the Dock icon or the Windows tray icon to restore them. **Quit** from the PointDesk menu stops access and exits. Normal server operation does not require the control panel to be running.
 
 The Mac controls register just the drawing shortcut and Escape during drawing. If another app already owns a shortcut, use the pencil and right-click. The companion uses local connection records under `~/.pointdesk/sessions/`. They contain a process ID, client name, connection mode, activity and timestamps. The server removes them at disconnect. Crashed processes may leave an inactive record. Marks stay in memory and can appear in screenshots taken while visible.
+
+## Review a moment after it has passed (Mac)
+
+Click the red **Record** circle on the display you want to share. PointDesk records that display, including the cursor and visible apps. The recording has no microphone track unless you start it with **… → Record Screen with Microphone**. The Mac may request access for PointDesk itself. System audio is excluded.
+
+You can press the waveform before or during recording to talk to Live. **End Live** ends the conversation and leaves the recording alone. During recording, **Stop** on the floating bar stops the recording and keeps it for review. Live can still answer questions. A narrated recording continues to use the mic until you pause or stop it, even after you end Live.
+
+- **Pause** freezes the recorder clock and pauses its video and narration. The independent Live conversation can continue. **Resume** continues on the same display. The clock skips paused time.
+- **Stop** during recording leaves the recording available for review. **Clear** discards it. Five minutes paused or stopped also clears it. Hiding the controls, locking the screen, sleep, display reconfiguration, quitting and **Stop Agent Access** discard the recording.
+- Ask “What did I circle?” after the ink fades, “What changed in the last six seconds?” or “Compare the jump at 0:12 with the one at 0:34.” Pen-up saves the marked image while recording. No pen is needed for replay. Only moments since Record and still in the buffer are available.
+
+### What reaches the agent
+
+A connected client requests a specific part through `screen_replay`. It cannot start recording or turn on the mic through this tool. Any enabled, same-account PointDesk client with replay support can request retained material, including narration. App exclusions for control do not hide anything in recorded frames. Only record what you intend to share. Clients can retain data they receive. Voice requests need a host that forwards them to a tool-capable agent. Nothing automatically streams to a chat.
+
+| Request | Result |
+| --- | --- |
+| `{"mode":"status"}` | Clock range in seconds, recent mark times, possible speech intervals and recent groups with frame updates |
+| `{"mode":"mark","back":0}` | Sharp image saved at the latest pen-up, with its time |
+| `{"mode":"still","end":12}` | Frame at or before 12 seconds of recording |
+| `{"mode":"motion","seconds":6,"count":5}` | Up to five images in time order, ending at the latest frame |
+| `{"mode":"motion","anchor":"speech","back":1,"seconds":3}` | Three seconds around the end of the previous microphone activity interval |
+| `{"mode":"clip","end":34,"seconds":5,"audio":true}` | Temporary local MP4 for a local reader, including requested microphone audio |
+
+The microphone and video use the same clock. Activity is an estimate from sound levels. PointDesk cannot infer exact word times from host voice messages. Use `end` for an absolute time or `ago` for seconds before the latest point, a mark or a speech interval. Motion samples can miss a brief flash. Use a shorter window or a clip to see more detail. For longer reviews, request adjacent intervals up to 30 seconds each. Historical frames cannot authorize desktop actions.
+
+### Local storage
+
+PointDesk retains up to five minutes of compressed video in memory, with a 128 MiB video limit. It targets up to 30 frames per second and a 1920-pixel long edge. Old video drops in keyframe groups. Pen images have a separate limit of 32 images or 16 MiB. Optional mono audio uses about 9.6 MB for five minutes. Capture surfaces, the encoder, and decoding add working memory. No database or embeddings are used.
+
+Only a clip request writes video to disk. Up to three private MP4s under `~/.pointdesk/replay/` expire after 60 seconds or when the session is cleared. Abnormal exits can leave a clip until the next recording starts. MP4s default to silent and can contain up to one preceding keyframe group for decoding, outside the visible edit. The recorder serves a user-only local Unix socket. It opens no network port.
 
 ## Start with a safe test
 
@@ -61,7 +113,7 @@ Repeat for other clients on the same computer. Supported automatic registrations
 
 ## Work in another window
 
-Use `--workspace` to opt into these tools. The `--foreground` and per-app modes expose only the screenshot and foreground tools. The demo exposes four tools, using a single mock app. Existing clients must be restarted or reconnected after upgrading. To upgrade a registration, run `config --workspace` on the new copy, review the output and replace just that server entry in your client.
+Use `--workspace` to opt into these tools. The `--foreground` and per-app modes omit the workspace tools. On Mac, all non-demo modes include read-only replay. The demo exposes four tools, using a single mock app. Existing clients must be restarted or reconnected after upgrading. To upgrade a registration, run `config --workspace` on the new copy, review the output and replace just that server entry in your client.
 
 | What you ask | What PointDesk does |
 | --- | --- |
@@ -86,13 +138,54 @@ PointDesk still checks window ownership and respects secure input and system aut
 
 Background actions require a unique accessible target. They never fall back to a global click. Minimized windows, virtualized lists, games, custom editors, and browser-rendered interfaces may expose incomplete controls. Some apps react to an accessibility request by changing focus themselves. Mac launch discovery covers ordinary applications in system, local and user Applications and Utilities folders. Windows launch discovery covers supported built-in apps and eligible machine-wide App Paths. No arbitrary executable paths, launch arguments or shell commands are accepted.
 
-### Mac browser controls
+### Browser routing on Mac
 
 Use [background browser controls and selected video](docs/browser-and-video.md) for the Mac workspace. `browser_control` prefers Playwright in the requested session. It uses the signed-in Agent Chrome task launcher when no browser is specified. Existing personal tabs need a supported connection or verified native controls on the same document. `record_target` saves a silent local MP4 of one connected tab or one selected window on request.
 
-For a native browser window, use `scope: "toolbar"` to search outside web content or `scope: "web"` to search the page. Use `workspace_inspect` with `action: "controls"`, the app, window ID and an exact `label` if the preview is truncated. Use the returned role. A native press defaults to `button` and requires `role: "link"` for a link. Use `field` with `set_text`. Missing, duplicate and incomplete matches block input. Brave's New Tab button and address field are restricted to the toolbar even if a page uses the same labels.
+Use an exact native window for the toolbar. For a page, use the target and one-use ticket returned by the browser tool.
 
-Mac snapshots take one complete ScreenCaptureKit frame with audio off and stop the stream before returning the image. The helper has a four-second capture deadline. A timed-out read reports the last known stage and returns no action token. PointDesk never automatically replays the operation.
+| Requested operation | Tool | Arguments |
+| --- | --- | --- |
+| Find the Brave address field | `workspace_inspect` | `{"action":"controls","app":"com.brave.Browser","window":"<id>","scope":"toolbar","role":"field","label":"Address and search bar"}` |
+| Check an accessible link in a Brave page | `workspace_inspect` | `{"action":"controls","app":"com.brave.Browser","window":"<id>","scope":"web","label":"Learn more"}` |
+| Press that link when requested | `workspace_action` | `{"action":"press","app":"com.brave.Browser","window":"<id>","scope":"web","role":"link","label":"Learn more"}` |
+| Inspect a Brave extensions tab | `workspace_inspect` | `{"action":"extensions","app":"com.brave.Browser","window":"<id>"}` |
+| Open the extensions page on request | `workspace_action` | `{"action":"open_extensions","app":"com.brave.Browser","window":"<id>"}` |
+| Submit an exact pending Brave address on request | `workspace_action` | `{"action":"enter","app":"com.brave.Browser","window":"<id>","expected_url":"https://example.org/"}` |
+
+Mac window lookups default to the whole window. Use `scope: "toolbar"` for controls outside web content or `scope: "web"` for the page. PointDesk restricts Brave's New Tab button and address field to the toolbar even when the page copies their names. On long pages, a preview can be truncated. Inspect again with the exact accessible label to search beyond the preview. Use the returned role. Native `press` defaults to a button and needs `role: "link"` for links. Native `set_text` accepts fields only. Incomplete, missing or ambiguous matches block input.
+
+In Brave, changing focus can discard a pending address. `open_extensions` requires the intended window in front and accepts an empty New Tab or an existing extensions address. It sends Return to the verified Brave address field once and leaves extension settings untouched. `loaded` reports navigation. The two visibility flags indicate which page controls Accessibility could identify. A false flag can also mean a control is unavailable to Accessibility.
+
+The previous Agent Chrome configuration flag remains accepted. Legacy URL lookups are restricted to one exact tab owned by the current PointDesk task. Each browser task uses the installed Playwright wrapper.
+
+### Known button sequences on Mac
+
+The Mac server starts its helper on the first native request and reuses it while connected. The helper waits for commands without sampling the desktop. For a known keypad sequence, one `workspace_action` request can resolve the controls once and recheck each button locally. For example, when asked to show Calculator and enter 12 + 5 on a clear keypad, use
+
+```json
+{"action":"press_sequence","app":"com.apple.calculator","open_first":true,"labels":["1","2","Add","5","Equals"]}
+```
+
+Omit `open_first` to work on a running app in the background. Supply a window ID if the app has multiple standard windows. Use 1–32 exact, unique button labels on a stable keypad. A label can be repeated. Keep decisions, submissions and approvals separate. If the target changes or a press fails, the sequence stops. Check the result before doing anything else. A timeout can leave the outcome unknown. Never replay the sequence automatically.
+
+## Diagnose slow requests
+
+Timing logs are off by default. On the Mac, run these commands from the folder containing the server archive. The setting applies to local PointDesk MCP connections running this version and takes effect on the next request. It does not turn on screen access or recording.
+
+| Command | Effect |
+| --- | --- |
+| `python3 -I pointdesk.pyz timings on` | Enable local request timings |
+| `python3 -I pointdesk.pyz timings status` | Show the setting and folder |
+| `python3 -I pointdesk.pyz timings off` | Stop adding records |
+| `python3 -I pointdesk.pyz timings clear` | Delete both log files while keeping the current setting |
+
+PointDesk records initialization, tool discovery and tool calls in `~/.pointdesk/timings/actions.jsonl`. At 256 KiB this file rotates to `previous.jsonl`, replacing the previous copy. Both files stay local. Writes happen after the response. If the log is busy or unavailable, a record can be skipped. The log contains a UTC timestamp, random session tag, client category, operation, outcome and numeric measurements. It omits app and window names, request IDs, raw errors, coordinates, key values, button labels, typed text, images, recordings and speech. It records no other activity on the Mac.
+
+- `total_ms` starts when the server reads a complete request and ends when it flushes the response. `gap_ms` is the interval from the last tool response on that connection. It may include normal pauses or time spent in the client. The server has no timestamp for when the user finished speaking.
+- `native_ms` measures the helper round trip, including startup on a cold call. `execute_ms` covers execution inside the Mac helper. Relevant actions break this down into lookup, verification, dispatch and confirmation. `first_dispatch_ms` starts inside the helper. It can include time spent preparing to open an app. Dispatch measures the system call and does not establish when the app finished painting its UI.
+- Mac snapshots use one complete ScreenCaptureKit frame, with audio off. PointDesk stops the stream before returning the image. The MCP helper has a four-second capture deadline. A stalled capture returns no image or action token and is never retried automatically. With diagnostics enabled, `source_ms`, `frame_ms` and `encode_ms` show where time went. A disconnected helper or timeout reports the last known `capture_stage`. A named control scan reports `control_scan` as `unique`, `missing`, `ambiguous` or `truncated`.
+- `replay_ms` times the local recorder request. `reply_ms` covers encoding and writing the MCP response. The measurements overlap. A partial sequence reports the number of confirmed presses.
 
 ## Act in the foreground
 
@@ -100,9 +193,9 @@ Mac snapshots take one complete ScreenCaptureKit frame with audio off and stop t
 2. Within 20 seconds call `desktop_action` with that `frame_id` and an `action`. For `click` or `scroll`, omit both coordinates to target the ring or supply both `x` and `y` in image pixels from the top left. Buttons are left and right. Supply `count: 2` for a double-click. Scroll uses 1–20 lines, positive down. Type supports single-line Unicode up to 512 UTF-16 units. Keys are enter, escape, tab, backspace and the four arrows. Use `action: shortcut` and a `key` of `copy`, `paste`, `cut`, `select_all`, `undo`, `redo`, `find`, `save`, `new_window`, `new_tab`, `close_tab`, `address_bar`, `reload`, `zoom_in` or `zoom_out`. These are fixed Command or Control chords. Their effect depends on the app and keyboard layout.
 3. Confirm the effect before doing more. The server checks foreground identity and geometry, not page contents. A web page can change in the same window. Native controls use OS accessibility information, so unsupported fields may refuse input and custom password widgets may not be detected. Mac text insertion requires a writable Accessibility selection. Windows input can move your physical pointer.
 
-Only one PointDesk agent per OS user can reserve an action at a time. Closing the client normally releases the reservation. An abandoned reservation expires. The lock does not coordinate with other software. To stop new live input across PointDesk clients, run `python3 -I pointdesk.pyz pause`. Use `resume` to re-enable configured clients. This does not interrupt an event already dispatched. To stop viewing too, click Stop in the companion. Start restores access without changing the separate input pause.
+Only one PointDesk agent per OS user can reserve an action at a time. Closing the client normally releases the reservation. An abandoned reservation expires. The lock does not coordinate with other software. To stop new live input across PointDesk clients, run `python3 -I pointdesk.pyz pause`. Use `resume` to re-enable configured clients. This does not interrupt an event already dispatched. To stop viewing too, choose Stop Agent Access in the companion. Start restores access without changing the separate input pause.
 
-Ordinary snapshots keep no history. Explicit video requests save local files. The optional tab-sharing process uses a private Unix socket and Playwright's extension transport. Shortcuts such as Copy and Paste use the system clipboard in the target app. PointDesk does not return clipboard contents. Screenshots include all visible windows on the sampled display. Images and arguments go to the requesting client, which can retain or send them to its model. The local lock stores only a short-lived opaque reservation and timing data.
+Ordinary snapshots leave no PointDesk screen history and use no microphone. Recording is a separate option on Mac. Shortcuts such as Copy and Paste use the system clipboard in the target app. PointDesk does not return clipboard contents. Screenshots include all visible windows on the sampled display. Images and arguments go to the requesting client, which can retain or send them to its model. The local lock stores only a short-lived opaque reservation and timing data.
 
 ## Build from source
 
@@ -116,7 +209,11 @@ python3 -I dist/pointdesk.pyz config --demo
 
 For a one-command source install, use `python3 -I build.py --install --client codex` with your preferred mode. On Mac, `python3 -B tests/codex_offline.py` runs an optional isolated Codex test with networking disabled. CI compiles both platforms and tests synthetic frames and simulated input. CI never sends a live click.
 
-For an optional real background test on an unlocked Mac with Accessibility already granted, use `python3 -B tests/mac_background.py`. A small temporary test app may briefly appear in the Dock. The test operates only on its own uniquely identified window, checks the field and button result, requests a normal quit, and reports if focus changes. The default test uses no screenshots or global key events. To verify captures with existing screen access, run `python3 -B tests/mac_background.py --fixture-capture`. The test helper is compiled with only the temporary sample window available to its capture filter. It checks a colored field in the returned JPEG in memory.
+For an optional real background test on an unlocked Mac with Accessibility already granted, use `python3 -B tests/mac_background.py`. A small temporary test app may briefly appear in the Dock. The test operates only on its own uniquely identified window, checks the field and button result, requests a normal quit, and reports if focus changes. No screenshots or global key events are involved.
+
+The sample includes an oversized accessibility tree, duplicate controls and a page that imitates browser controls. To test cold and warm snapshots as well, use `python3 -B tests/mac_background.py --fixture-capture` with existing Screen Recording access. This compiles a temporary helper from source with the normal display filter removed. Only the test window can appear in its images.
+
+The [browser and video checks](docs/browser-and-video.md#verification) use isolated samples.
 
 ## Credit and license
 

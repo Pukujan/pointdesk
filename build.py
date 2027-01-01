@@ -4,6 +4,7 @@ from pathlib import Path
 import platform
 import plistlib
 import subprocess
+import shutil
 import sys
 import os
 import tempfile
@@ -22,7 +23,7 @@ def universal(work, output, sources):
     subprocess.run(["xcrun", "lipo", "-create", *slices, "-output", output], check=True)
 
 
-def build_mac(work):
+def build_mac(work, presets=None):
     helper = work / "pointdesk-native"
     universal(work, helper, ["native/Mac.swift"])
     subprocess.run(["codesign", "--force", "--sign", "-", "--identifier",
@@ -34,11 +35,16 @@ def build_mac(work):
     resources = contents / "Resources"
     executable.parent.mkdir(parents=True)
     resources.mkdir()
+    for name in ("setup", "live"):
+        shutil.copytree(Path("native") / name, resources / name, ignore=shutil.ignore_patterns(".*", "presets.json"))
+    if presets:
+        shutil.copyfile(presets, resources / "live/presets.json")
     (resources / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
     info = dict(CFBundleIdentifier="local.pointdesk.controls", CFBundleName="PointDesk",
                 CFBundleExecutable="PointDesk", CFBundlePackageType="APPL",
-                CFBundleVersion="0.3.2", CFBundleShortVersionString="0.3.2",
+                CFBundleVersion="0.6.2", CFBundleShortVersionString="0.6.2",
                 CFBundleIconFile="PointDesk.icns", LSMinimumSystemVersion="14.0",
+                NSMicrophoneUsageDescription="PointDesk uses your microphone only for Live or when you choose to record narration for agent review.",
                 NSHighResolutionCapable=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     universal(work, executable, sorted(Path("native/menu").glob("*.swift")))
@@ -47,7 +53,6 @@ def build_mac(work):
     subprocess.run([executable, "--iconset", iconset], check=True, timeout=30)
     subprocess.run(["xcrun", "iconutil", "-c", "icns", "-o",
                     resources / info["CFBundleIconFile"], iconset], check=True)
-    subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
     return helper, app
 
 
@@ -76,7 +81,13 @@ def main():
     parser.add_argument("--workspace", action="store_true")
     parser.add_argument("--exclude-app", action="append", default=[])
     parser.add_argument("--out", help="Output directory, defaults to dist")
+    parser.add_argument("--presets", type=Path, help="Optional local connection labels and models. Never put keys here.")
     opts = parser.parse_args()
+    if opts.presets:
+        import json
+        for item in json.loads(opts.presets.read_text()):
+            if not {"id","name","base","model"} <= item.keys() <= {"id","name","base","model","vault"}:
+                parser.error("Use name, id, base, model and an optional vault label only.")
     if (opts.client or opts.allow_app or opts.foreground or opts.workspace or opts.exclude_app) and not opts.install:
         parser.error("Client settings only apply with --install")
     if (opts.allow_app or opts.foreground or opts.workspace or opts.exclude_app) and not opts.client:
@@ -91,15 +102,20 @@ def main():
     with tempfile.TemporaryDirectory(dir=dist) as temp:
         work = Path(temp)
         if sys.platform == "darwin":
-            helper, app = build_mac(work)
+            helper, app = build_mac(work, opts.presets)
         elif sys.platform == "win32" and platform.machine().upper() in ("AMD64", "X86_64"):
             helper, app = build_windows(work)
         else:
             parser.error("Build on macOS 14+ or Windows x64")
         zipapp.create_archive(root / "pointdesk", work / archive.name,
-                              filter=lambda p: p.suffix in (".py", ".cjs"), compressed=True)
+                              filter=lambda p: p.suffix in (".py", ".cjs") and p.name != "agent_chrome.cjs", compressed=True)
         with zipfile.ZipFile(work / archive.name, "a", zipfile.ZIP_DEFLATED) as runtime:
             runtime.write(root / "LICENSE", "LICENSE")
+        if app.is_dir():
+            resources = app / "Contents/Resources"
+            for f in (helper, work / archive.name):
+                shutil.copy2(f, resources / f.name)
+            subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
         # macOS cannot rename over a nonempty bundle. Keep the previous one until
         # its complete, signed replacement is ready on the same volume.
         destination = dist / app.name

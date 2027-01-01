@@ -1,0 +1,216 @@
+        let preset=CommandLine.arguments[1]
+        let target=URL(fileURLWithPath:CommandLine.arguments[2])
+        let fm=FileManager.default
+        func safe() -> Bool {
+            Access.shared.enabled && !fm.fileExists(atPath: target.appendingPathComponent("done").path) && !fm.fileExists(atPath: target.appendingPathComponent("focus-lost").path)
+        }
+        func receipt() -> [String:Any] {
+            guard let data=try? Data(contentsOf:target.appendingPathComponent("receipt.json")) else {return [:]}
+            return try! JSONSerialization.jsonObject(with:data) as! [String:Any]
+        }
+        let initial=receipt()["count"] as? Int ?? 0
+        check(safe() && !profile().hasAccounts, "fresh isolated profile")
+        var panel:SetupPanel?
+        let mic=AudioFixture(),setup=Setup(show:{panel=$0}),replay=ReplaySession()
+        var starts=0, saves=0
+        let live=LiveSession(requestMic:{true},createMic:{mic})
+        let anchor=FloatingPanel(), card=LiveCard()
+        let pill=anchor.pill,buttons=pill.subviews.compactMap{$0 as? NSButton}
+        let epoch=ProcessInfo.processInfo.systemUptime
+        func time()->Double {ProcessInfo.processInfo.systemUptime-epoch}
+        func log(_ s:String){ print(String(format:"%.3f",time()),s);fflush(stdout) }
+        func sync() {
+          check(!app.isActive && !anchor.isVisible && !card.isVisible && panel?.isVisible != true && safe(), "privacy guard")
+          let state=AccessState(enabled:true,paused:false,sessions:[])
+          pill.update(state,drawing:false,duration:10,liveStatus:live.active ? live.status:nil,replay:replay.phase,seconds:replay.elapsed)
+          card.display(live,near:anchor)
+        }
+        live.changed={sync()}
+        replay.problem={log($0);exit(4)}
+        replay.changed={sync()}
+        card.control={if live.pendingAction != nil {live.approve()}else{live.interrupt()}}
+        card.submit={live.submit($0)}
+        setup.onFinish={check($0=="quick","Quick Tasks");saves+=1}
+        setup.onStart={starts+=1;live.startQuick(withMic:$0)}
+        pill.onLive={if live.active {live.stop()}else{setup.requestQuick(withMic:true,state:profile())}}
+        pill.onRecord={
+          switch replay.phase{
+          case .off:replay.start(microphone:false)
+          case .recording:replay.pause(finish:false)
+          case .paused:replay.resume()
+          default:break
+          }
+        }
+        pill.onStopRecording={if replay.phase == .review {replay.discard()}else{replay.pause(finish:true)}}
+        defer {replay.discard();live.stop();setup.dismiss()}
+        var sheet:NSImage?, sample:NSImage?,receiptImage:NSImage?
+        var caption="First launch",note="New local profile",green=false
+        let frames=root.appendingPathComponent("frames")
+        try fm.createDirectory(at:frames,withIntermediateDirectories:true)
+        func tick() {
+          let t=time()
+          if replay.phase == .recording {
+            var pixels:CVPixelBuffer?
+            precondition(CVPixelBufferCreate(nil,480,270,kCVPixelFormatType_32BGRA,[kCVPixelBufferIOSurfacePropertiesKey:[:]] as CFDictionary,&pixels)==0)
+            let tile=CIImage(color:green ? CIColor(red:0,green:0.9,blue:0.03) : CIColor(red:1,green:0,blue:0))
+               .cropped(to:CGRect(x:green ? 255:45,y:45,width:180,height:180))
+            let scene=tile.composited(over:CIImage(color:.white).cropped(to:CGRect(x:0,y:0,width:480,height:270)))
+            ReplayMedia.context.render(scene,to:pixels!)
+            replay.feed(pixels!)
+            sample=NSImage(cgImage:ReplayMedia.context.createCGImage(scene,from:scene.extent)!,size:NSSize(width:480,height:270))
+            replay.tick()
+          }
+          sync()
+          let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:1440,pixelsHigh:900,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+          NSGraphicsContext.saveGraphicsState()
+          let ctx=NSGraphicsContext(bitmapImageRep:bitmap)!
+          NSGraphicsContext.current=ctx
+          let ink=NSColor(srgbRed:0.07,green:0.043,blue:0.102,alpha:1)
+          let muted=NSColor(srgbRed:0.79,green:0.75,blue:0.84,alpha:1)
+          let gold=NSColor(srgbRed:1,green:0.76,blue:0.55,alpha:1)
+          ctx.cgContext.drawLinearGradient(CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),colors:[NSColor(srgbRed:0.23,green:0.11,blue:0.215,alpha:1).cgColor,ink.cgColor] as CFArray, locations:nil)!,start:CGPoint(x:0,y:900),end:CGPoint(x:1440,y:0),options:[])
+          func label(_ txt:String,_ top:CGFloat,_ size:CGFloat,_ color:NSColor,_ weight:NSFont.Weight = .medium){
+            (txt as NSString).draw(in:NSRect(x:60,y:top-140,width:470,height:140),withAttributes:[.foregroundColor:color,.font:NSFont.systemFont(ofSize:size,weight:weight)])
+          }
+          func show(_ img:NSImage,_ x:CGFloat,_ top:CGFloat,_ w:CGFloat){
+             let h=w*img.size.height/img.size.width
+             img.draw(in:NSRect(x:x,y:top-h,width:w,height:h),from:.zero,operation:.sourceOver,fraction:1)
+          }
+          label("PointDesk    /    0.6.2",835,30,gold,.semibold)
+          label(preset=="nano" ? "Mistral Nano" : "DeepSeek Flash",779,26,.white)
+          label(caption,675,40,.white,.bold)
+          label(note,560,24,muted,.regular)
+          label("Isolated Mac run   ·   Generated speech",108,21,muted)
+          label(String(format:"%.1f seconds",t),71,21,gold)
+          if let sheet {show(sheet,545,790,825)}else{
+            show(image(pill),580,808,732)
+            if live.active {show(image(card.contentView!),614,695,664)}
+            if let img=receiptImage ?? sample {show(img,60,397,424)}
+          }
+          NSGraphicsContext.restoreGraphicsState()
+          try! bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.90])!.write(to:frames.appendingPathComponent(String(Int(t*1000))+".jpg"))
+        }
+        let timer=Timer(timeInterval:0.1,repeats:true){_ in MainActor.assumeIsolated {tick()}}
+        RunLoop.main.add(timer,forMode:.common)
+        defer{timer.invalidate()}
+        setup.present(.welcome)
+        let web=panel!.contentView as! WKWebView
+        func js(_ s:String) async throws { _=try await web.evaluateJavaScript(s+";void 0") }
+        func page(_ heading:String,_ file:String,_ title:String,_ detail:String) async throws {
+          for _ in 0..<600 {
+            if (try? await web.evaluateJavaScript("document.querySelector('h1')?.textContent") as? String)==heading {
+              try await js("document.getAnimations().forEach(a=>a.finish());scene.height=scene.target;scene.draw(52000)")
+              try await pause(220)
+              let c=WKSnapshotConfiguration();c.snapshotWidth=1440;c.afterScreenUpdates=false
+              sheet=try await web.takeSnapshot(configuration:c)
+              try save(sheet!,file)
+              caption=title;note=detail;log(heading)
+              try await pause(1050);return
+            }
+            try await pause(50)
+          }
+          check(false,heading)
+        }
+        let next="document.getElementById('next').click()"
+        try await page("Your Mac, by voice","welcome","First launch","No saved accounts or default model.")
+        try await js(next)
+        try await page("How will you use PointDesk?","mode","Quick tasks","The waveform starts a voice session.")
+        try await js(next)
+        try await js("document.querySelectorAll('.option')[1].click()")
+        try await page("Choose your AI","provider","API connection","Using the configured preset.")
+        try await js(next)
+        try await js("const s=document.querySelector('select');s.value='\(preset)';s.dispatchEvent(new Event('change'))")
+        check((try await web.evaluateJavaScript("document.querySelector('select').value") as? String)==preset,"preset")
+        try await js(next)
+        caption="Testing connection";note="The selected provider receives a short test prompt."
+        try await page("What can PointDesk do?","access","Access options","Both switches start on. macOS permissions stay with the user.")
+        let flags=try await web.evaluateJavaScript("document.querySelectorAll('input[type=checkbox]:checked').length")
+        check(flags as? Int==2,"two checked capabilities")
+        try await js(next)
+        try await page("Ready for a quick task","ready","Ready","The model choice is saved.")
+        try await js(next)
+        try await wait("setup closed"){!setup.isPresented}
+        check(profile().hasDefault && saves==1 && starts==0,"saved without auto-capture")
+        sheet=nil;caption="Speaking in Live";note="Generated speech enters the Mac recognizer at normal speed."
+        buttons[2].performClick(nil)
+        try await wait("Listening"){live.micOn && live.accepting}
+        try await pause(470)
+        buttons[1].performClick(nil)
+        try await wait("two modes"){live.micOn && replay.phase == .recording}
+        caption="Voice and video";note="The video source below is synthetic. PointDesk records it locally."
+        try await pause(750)
+        func speak(_ file:String) async throws {
+           let pcm=try Data(contentsOf:root.appendingPathComponent(file+".pcm"))
+           let input=pcm.withUnsafeBytes {Array($0.bindMemory(to:Int16.self))}+[Int16](repeating:0,count:16000)
+           let origin=time()
+           log("audio "+file)
+           for i in stride(from:0,to:input.count,by:320) {
+              if file=="motion" && i>input.count/2 {green=true}
+              mic.push?(Array(input[i..<min(i+320,input.count)]))
+              let delay=origin+Double(i+320)/16000.0-time()
+              if delay>0 {try await Task.sleep(nanoseconds:UInt64(delay*1e9))}
+           }
+        }
+        try await speak("motion")
+        try await wait("motion result"){(!live.busy && !live.reply.isEmpty && live.heard.lowercased().contains("video")) || !live.notice.isEmpty}
+        log("motion \(live.heard) / \(live.reply) / \(live.notice)")
+        check(live.notice.isEmpty && live.reply.lowercased().range(of:"red[\\s\\S]*green",options:.regularExpression) != nil,"motion in chronological order")
+        try save(image(card.contentView!),"motion")
+        try await pause(1000)
+        try replay.exportDemo()
+        buttons[1].performClick(nil)
+        check(replay.phase == .paused && live.micOn,"pause independently")
+        try await pause(400)
+        buttons[1].performClick(nil)
+        try await wait("resume"){replay.phase == .recording}
+        buttons[0].performClick(nil)
+        check(replay.phase == .review && live.micOn,"review and voice")
+        sample=nil;caption="Background task";note="Asking the model to fill two fields and press Calculate in a disposable Mac app."
+        try await speak("task")
+        try await wait("action review"){live.status=="Review" || !live.notice.isEmpty || (!live.busy && live.heard.lowercased().contains("studio") && !live.reply.isEmpty)}
+        log("action \(live.heard) / \(live.reply) / \(live.notice) / \(live.review)")
+        check(live.notice.isEmpty && live.status=="Review" && live.reply.lowercased().contains("dispatch studio") && live.review=="1. Boxes → 26\n2. Units → 13\n3. Press Calculate","exact plan only")
+        try save(image(card.contentView!),"review")
+        caption="Check the plan";note="The fixture accepts only this app and the exact three requested steps."
+        try await pause(1250)
+        let run=card.contentView!.subviews.compactMap{$0 as? NSButton}.filter{!$0.isHidden && $0.title=="Run"}
+        // Only the actual transaction shares the field-test queue.
+        let lockPath=target.deletingLastPathComponent().appendingPathComponent("field-writes.lock").path
+        let lockFD=Darwin.open(lockPath,O_RDWR | O_CREAT | O_NOFOLLOW,0o600)
+        check(lockFD>=0,"queue file")
+        defer{Darwin.close(lockFD)}
+        try await wait("input queue"){flock(lockFD,LOCK_EX | LOCK_NB)==0}
+        check(run.count==1 && safe() && (receipt()["count"] as? Int ?? 0)==initial,"before press")
+        log("queue acquired")
+        run[0].performClick(nil)
+        try await wait("receipt"){!live.busy && (receipt()["count"] as? Int==initial+1 || !live.notice.isEmpty)}
+        let result=receipt()
+        check(flock(lockFD,LOCK_UN)==0,"queue release")
+        log("result \(live.reply) / \(live.notice)")
+        check(result["active"] as? Bool==false && result["product"] as? Int==338 && result["count"] as? Int==initial+1 && result["a"] as? String=="26" && result["b"] as? String=="13","receiver")
+        let proof=target.appendingPathComponent("receipt-\(initial+1).png")
+        try await wait("receipt picture"){fm.fileExists(atPath:proof.path)}
+        receiptImage=NSImage(contentsOf:proof);try save(receiptImage!,"receipt")
+        caption="Result in the app";note="The receiving app reported the product and stayed in the background."
+        try await pause(1900)
+        buttons[2].performClick(nil)
+        check(replay.phase == .review && !live.active,"ending Live preserves video")
+        buttons[0].performClick(nil)
+        check(replay.phase == .off,"clear")
+        buttons[1].performClick(nil)
+        try await wait("video first"){replay.phase == .recording}
+        buttons[2].performClick(nil)
+        try await wait("voice second"){live.micOn && replay.phase == .recording}
+        check(saves==1 && starts==2 && !setup.isPresented,"no repeat welcome")
+        buttons[0].performClick(nil);buttons[0].performClick(nil)
+        let entry=card.contentView!.subviews.compactMap{$0 as? NSTextField}.first{$0.isEditable}!
+        entry.stringValue="What is 21 times 3? Only the integer."
+        _=entry.sendAction(entry.action,to:entry.target)
+        try await wait("typed answer"){!live.busy && live.reply.contains("63")}
+        check(entry.stringValue.isEmpty && !setup.isPresented && live.micOn && replay.phase == .off,"keyboard and mic")
+        caption="Reopened";note="The saved model answered a typed request. The mic is still available."
+        try await pause(1250)
+        timer.invalidate()
+        log("PASS")
+    }
+}

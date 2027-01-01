@@ -67,10 +67,6 @@ private func launch(_ root: URL) {
         guard let app = launched else { continue }
         if app.isTerminated { return }
         let matches = NSRunningApplication.runningApplications(withBundleIdentifier: id)
-        // LaunchServices can remove a quitting app before isTerminated changes.
-        if matches.isEmpty, FileManager.default.fileExists(atPath: root.appendingPathComponent("closed").path) {
-            continue
-        }
         guard matches.count == 1, matches[0].processIdentifier == app.processIdentifier else {
             mark("invalid-target", in: root)
             return
@@ -112,6 +108,7 @@ private final class Sample: NSObject, NSApplicationDelegate {
     private let root = Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath()
     private let field = NSTextField(frame: NSRect(x: 20, y: 96, width: 240, height: 26))
     private var window: NSWindow!
+    private var keys: [String] = []
     private var decoy: NSTextField?
 
     private var cover: NSWindow?
@@ -201,6 +198,12 @@ private final class Sample: NSObject, NSApplicationDelegate {
         button.frame = NSRect(x: 60, y: 35, width: 160, height: 38)
         window.contentView?.addSubview(field)
         window.contentView?.addSubview(button)
+        for (i, name) in ["1", "5", "0", "Add", "Equals"].enumerated() {
+            let key = NSButton(title: name, target: self, action: #selector(keyPress(_:)))
+            key.frame = NSRect(x: 3 + 54*i, y: 1, width: 54, height: 31)
+            key.setAccessibilityLabel(name)
+            window.contentView?.addSubview(key)
+        }
         if FileManager.default.fileExists(atPath: root.appendingPathComponent("motion").path) {
             window.contentView?.subviews.forEach { $0.removeFromSuperview() }
             makeMotion()
@@ -218,6 +221,19 @@ private final class Sample: NSObject, NSApplicationDelegate {
                 FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
             }
             if stop || ProcessInfo.processInfo.systemUptime >= deadline { NSApp.terminate(nil) }
+        }
+    }
+
+    @objc private func keyPress(_ sender: NSButton) {
+        keys.append(sender.title)
+        let expected = ["1","5","0","0","0","Add","5","0","0","0","Equals"]
+        if keys.count == expected.count {
+            mark(keys == expected ? "sequence-ok" : "wrong-value", in: root)
+            if FileManager.default.fileExists(atPath: root.appendingPathComponent("browser").path) {
+                addBrowser()
+            }
+        } else if keys.count > expected.count {
+            mark("wrong-value", in: root)
         }
     }
 
@@ -273,9 +289,6 @@ private final class Sample: NSObject, NSApplicationDelegate {
     @objc private func check() {
         let expected = "sample-" + root.lastPathComponent.suffix(8)
         mark(field.stringValue == expected ? "verified" : "wrong-value", in: root)
-        if FileManager.default.fileExists(atPath: root.appendingPathComponent("browser").path) {
-            addBrowser()
-        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

@@ -120,9 +120,15 @@ class Activity(TestCase):
             args = dict(action=action, app=APP)
             if action in workspace.WINDOW:
                 args["window"] = "one"
+            if action == "press_sequence":
+                args["labels"] = ["Check sample"]
+            if action in ("open_extensions", "enter"):
+                args["app"] = "com.brave.Browser"
+            if action == "enter":
+                args["expected_url"] = "https://example.org/"
             if action in workspace.LABELED:
                 args["label"] = "Sample"
-            if action == "set_text":
+            if action in ("set_text", "search"):
                 args["text"] = "Hi"
             with self.assertRaisesRegex(DeskError, "turned off"):
                 workspace.perform(self.desk, args)

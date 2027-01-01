@@ -11,7 +11,7 @@ from unittest import TestCase, mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pointdesk"))
-from bridge import Desktop, DeskError, Gate, TTL, app_name, native
+from bridge import Desktop, DeskError, Gate, TTL, app_name
 from protocol import Server, serve
 from setup_clients import register_json
 
@@ -51,41 +51,13 @@ class Safety(TestCase):
     def reserve(self):
         return meta(self.desk.snapshot(RESERVE))["frame_id"]
 
-    @mock.patch("bridge.sys.platform", "darwin")
-    @mock.patch("bridge.Path.is_file", return_value=True)
-    @mock.patch("bridge.subprocess.run")
-    def test_capture_timeout_discards_old_action_and_never_retries(self, run, _):
-        previous = self.reserve()
-        self.desk.invoke = native
-        run.side_effect = subprocess.TimeoutExpired("sample", 4, output=b"@source\n@frame\n")
-        with self.assertRaisesRegex(DeskError, "timed out during frame"):
-            self.reserve()
-        self.assertIsNone(self.desk.pending)
-        self.assertEqual(run.call_args.kwargs["timeout"], 4)
-        with self.assertRaises(DeskError):
-            self.desk.action({"action": "click", "frame_id": previous})
-        run.assert_called_once()
-        self.assertTrue(self.other.snapshot(RESERVE))
-
-    @mock.patch("bridge.sys.platform", "darwin")
-    @mock.patch("bridge.Path.is_file", return_value=True)
-    @mock.patch("bridge.subprocess.run")
-    def test_capture_progress_is_private_and_bounded(self, run, _):
-        run.return_value.stdout = b'@source\n@frame\n@encode\n{"ok":true}\n'
-        self.assertEqual(native({"op": "capture"}), {"ok": True})
-        self.assertTrue(json.loads(run.call_args.kwargs["input"])["captureProgress"])
-        run.return_value.stdout = b'@untrusted\n{"ok":true}\n'
-        with self.assertRaisesRegex(DeskError, "Invalid capture progress"):
-            native({"op": "capture"})
-        run.return_value.stdout = b'{"ok":true}\n'
-        native({"op": "workspace"})
-        self.assertNotIn("captureProgress", json.loads(run.call_args.kwargs["input"]))
-        self.assertEqual(run.call_args.kwargs["timeout"], 12)
-
     def test_view_only(self):
-        desk = Desktop(invoke=self.fake)
+        desk = Desktop(root=self.temp.name, invoke=self.fake)
         server = Server(desk)
-        self.assertEqual(set(server.tools), {"screen_snapshot"})
+        expected = {"screen_snapshot"}
+        if sys.platform == "darwin":
+            expected.add("screen_replay")
+        self.assertEqual(set(server.tools), expected)
         self.assertNotIn("for_action", server.tools["screen_snapshot"]["inputSchema"]["properties"])
         with self.assertRaises(DeskError):
             desk.snapshot(RESERVE)

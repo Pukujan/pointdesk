@@ -10,11 +10,12 @@ import subprocess
 import sys
 import time
 import unicodedata
+from timings import begin_native, measure
 
-VERSION = "0.3.2"
+VERSION = "0.6.0"
 SHORTCUTS = ("copy", "paste", "cut", "select_all", "undo", "redo", "find", "save",
              "new_window", "new_tab", "close_tab", "address_bar", "reload", "zoom_in", "zoom_out")
-TTL = 20
+TTL = 45
 KEYS = ("enter", "escape", "tab", "backspace", "up", "down", "left", "right")
 
 
@@ -34,37 +35,18 @@ def app_name(value):
     return value.casefold()
 
 
-def capture_reply(raw):
-    """Only complete, known stage markers may appear in a timeout diagnosis."""
-    names = {b"@source": "source", b"@frame": "frame", b"@encode": "encode"}
-    stage = "startup"
-    while raw.startswith(b"@") and b"\n" in raw:
-        marker, _, raw = raw.partition(b"\n")
-        if marker not in names:
-            raise DeskError("Invalid capture progress. No input sent.")
-        stage = names[marker]
-    return stage, raw
-
-
 def native(request):
     filename = "pointdesk-native.exe" if os.name == "nt" else "pointdesk-native"
     program = Path(sys.argv[0]).resolve().parent / filename
     require(program.is_file(), "Native helper missing. Build or extract both files together.")
-    capture = sys.platform == "darwin" and request.get("op") == "capture"
-    if capture:
-        request = dict(request, captureProgress=True)
     try:
-        result = subprocess.run([str(program)], input=json.dumps(request).encode(),
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=4 if capture else 12, check=True,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        raw = capture_reply(result.stdout)[1] if capture else result.stdout
-        data = json.loads(raw.decode("utf-8-sig"))
-    except subprocess.TimeoutExpired as error:
-        if capture:
-            stage, _ = capture_reply(error.stdout or b"")
-            raise DeskError(f"Screen capture timed out during {stage}. No image or action token returned. No input sent.") from error
-        raise DeskError("Native helper timed out. Do not retry input automatically.") from error
+        begin_native(True)
+        with measure("native_ms"):
+            result = subprocess.run([str(program)], input=json.dumps(request).encode(),
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    timeout=12, check=True,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        data = json.loads(result.stdout.decode("utf-8-sig"))
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         raise DeskError("Native helper failed or timed out. Do not retry input automatically.") from error
     require(isinstance(data, dict), "Unexpected helper response.")
@@ -199,7 +181,7 @@ def validate_action(args, frame):
 
 class Desktop:
     def __init__(self, allowed=(), *, demo=False, foreground=False, workspace=False, exclude=(),
-                 root=None, invoke=native):
+                 root=None, invoke=native, agent_chrome=None):
         self.allowed = {app_name(app) for app in allowed}
         self.demo = demo
         self.workspace = workspace or demo
@@ -210,6 +192,7 @@ class Desktop:
         require(not self.excluded or self.foreground, "App exclusions require foreground or workspace mode.")
         self.gate = Gate(root if root is not None else Path.home() / ".pointdesk")
         self.invoke = invoke
+        self.agent_chrome = agent_chrome
         self.pending = None
         self.session = None
 
@@ -224,7 +207,11 @@ class Desktop:
     def live(self, kind, request):
         self.gate.check_enabled()
         with (self.session.record(kind) if self.session else contextlib.nullcontext()):
-            result = self.invoke(request)
+            if request["op"] == "page":
+                import browser
+                result = browser.run(self, request)
+            else:
+                result = self.invoke(request)
         if kind != "control":
             self.gate.check_enabled()  # Discard an in-flight read if switched off.
         return result
@@ -291,7 +278,7 @@ class Desktop:
         token, frame = self.pending
         with self.gate.locked() as handle:
             self.gate.check()
-            require(self.gate.read(handle) == token, "Frame expired or input reservation was revoked.")
+            require(self.gate.read(handle) == token, "Frame expired or revoked. No input sent. Reserve a fresh frame immediately before the action.")
             self.pending = None
             self.gate.write(handle, None)
             request = validate_action(args, frame)

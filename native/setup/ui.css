@@ -1,0 +1,145 @@
+/* Parts shared by every Opensky window. See design/COMPONENTS.md. */
+:root {
+  color-scheme: dark;
+  --ui:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  --surface: linear-gradient(
+    var(--color-surface-top),
+    var(--color-surface-bottom)
+  );
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root {
+    --surface: var(--color-surface-solid);
+  }
+}
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+html {
+  background: transparent;
+  color: var(--color-text);
+  font: 400 var(--size-label) / 1.45 var(--ui);
+  -webkit-font-smoothing: antialiased;
+}
+body {
+  overflow: hidden;
+  user-select: none;
+}
+button,
+input,
+textarea,
+select {
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+button {
+  background: none;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+}
+button:disabled {
+  cursor: default;
+}
+img {
+  -webkit-user-drag: none;
+}
+[hidden] {
+  display: none !important;
+}
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
+svg.i {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+/* Icons are drawn again when something changes, also while a button is down.
+   A click that started on an old icon would be lost. */
+button svg {
+  pointer-events: none;
+}
+.surface {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+
+/* Buttons */
+.btn {
+  border-radius: var(--radius-pill);
+  font-size: var(--size-label);
+  font-weight: 600;
+  min-height: 36px;
+  padding: 7px 12px;
+  transition:
+    background var(--motion-quick),
+    transform var(--motion-quick) var(--ease-out);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.btn.pri {
+  background: var(--color-primary);
+  color: var(--color-on-light);
+}
+.btn.pri:hover {
+  background: var(--color-key-face);
+}
+.btn.sec {
+  background: var(--color-fill);
+}
+.btn.sec:hover {
+  background: var(--color-fill-hover);
+}
+.btn:disabled {
+  background: var(--color-fill);
+  color: color-mix(in srgb, var(--color-text) 50%, transparent);
+}
+.btn.sm {
+  display: inline-grid;
+  min-height: 30px;
+  padding: 4px 14px;
+  place-items: center;
+}
+.two {
+  display: flex;
+  gap: 9px;
+}
+.two .btn {
+  flex: 1;
+}
+.link {
+  color: var(--color-text-2);
+  font-size: var(--size-label);
+  text-decoration: underline;
+  text-decoration-color: var(--color-fill-hover);
+  text-underline-offset: 3px;
+}
+.link:hover {
+  color: var(--color-text);
+}
+.rnd {
+  background: var(--color-fill);
+  border-radius: 50%;
+  display: grid;
+  flex: none;
+  height: 30px;
+  place-items: center;
+  transition: background var(--motion-quick);
+  width: 30px;
+}
+.rnd:hover {
+  background: var(--color-fill-hover);
+}
+.rnd svg {
+  width: 16px;
+}

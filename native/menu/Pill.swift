@@ -1,7 +1,9 @@
 import AppKit
 
-private let ink = NSColor(srgbRed: 0.066, green: 0.099, blue: 0.132, alpha: 1)
-private let cyan = NSColor(srgbRed: 0.19, green: 0.92, blue: 0.98, alpha: 1)
+enum ReplayPhase { case off, starting, recording, paused, review }
+
+private let ink = NSColor(srgbRed: 0.13, green: 0.082, blue: 0.16, alpha: 1)
+private let apricot = NSColor(srgbRed: 1.0, green: 0.755, blue: 0.54, alpha: 1)
 private let coral = NSColor(srgbRed: 1, green: 0.48, blue: 0.45, alpha: 1)
 private let quiet = NSColor(white: 0.77, alpha: 1)
 
@@ -68,6 +70,10 @@ private final class PillButton: NSButton {
             image.draw(in: NSRect(origin: center, size: image.size), from: .zero, operation: .sourceOver,
                        fraction: 1, respectFlipped: true, hints: nil)
         } else if !caption.isEmpty {
+            if caption == "Cancel" || caption == "Clear" {
+                text(caption, in: bounds, color: tint, centered: true)
+                return
+            }
             let start = caption == "Start"
             let mark = NSRect(x: 13, y: 12, width: 8, height: 8)
             tint.setFill()
@@ -88,22 +94,33 @@ private final class PillButton: NSButton {
 
 @MainActor
 final class Pill: NSView {
-    static let size = NSSize(width: 298, height: 46)
+    static let size = NSSize(width: 366, height: 46)
     private let power = PillButton(x: 114, width: 70, icon: nil, label: "Stop agent access")
-    private let pen = PillButton(x: 191, width: 32, icon: "pencil", label: "Draw")
-    private let more = PillButton(x: 225, width: 32, icon: "ellipsis", label: "PointDesk options")
-    private let hide = PillButton(x: 259, width: 32, icon: "xmark", label: "Hide controls")
+    private let record = PillButton(x: 191, width: 32, icon: "record.circle", label: "Record screen")
+    private let live = PillButton(x: 225, width: 32, icon: "waveform", label: "Start Quick Tasks with microphone")
+    private let pen = PillButton(x: 259, width: 32, icon: "pencil", label: "Draw")
+    private let more = PillButton(x: 293, width: 32, icon: "ellipsis", label: "PointDesk options")
+    private let hide = PillButton(x: 327, width: 32, icon: "xmark", label: "Hide controls")
     private var caption = ""
-    private var dot = cyan
+    private var dot = apricot
+    private var phase: ReplayPhase = .off
+    var onRecord: (() -> Void)?
+    var onStopRecording: (() -> Void)?
     var onPower: (() -> Void)?
+    var onLive: (() -> Void)?
     var onPen: (() -> Void)?
     var onOptions: (() -> Void)?
     var onHide: (() -> Void)?
 
     init() {
         super.init(frame: NSRect(origin: .zero, size: Self.size))
-        for button in [power, pen, more, hide] { addSubview(button) }
-        power.invoked = { [weak self] in self?.onPower?() }
+        for button in [power, record, live, pen, more, hide] { addSubview(button) }
+        power.invoked = { [weak self] in
+            guard let self else { return }
+            if self.phase == .off { self.onPower?() } else { self.onStopRecording?() }
+        }
+        record.invoked = { [weak self] in self?.onRecord?() }
+        live.invoked = { [weak self] in self?.onLive?() }
         pen.invoked = { [weak self] in self?.onPen?() }
         more.invoked = { [weak self] in self?.onOptions?() }
         hide.invoked = { [weak self] in self?.onHide?() }
@@ -114,16 +131,52 @@ final class Pill: NSView {
     override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
     override func resetCursorRects() { addCursorRect(NSRect(x: 0, y: 0, width: 106, height: 46), cursor: .openHand) }
 
-    func update(_ state: AccessState, drawing: Bool, duration: Int, error: String? = nil) {
-        caption = error ?? state.caption
-        dot = error != nil ? coral : !state.enabled ? quiet : !state.recent.isEmpty ? .systemYellow : cyan
+    func update(_ state: AccessState, drawing: Bool, duration: Int, error: String? = nil, liveStatus: String? = nil,
+                replay: ReplayPhase = .off, seconds: Int = 0, microphone: Bool = false) {
+        phase = replay
+        let reviewing = replay == .review
+        let active = replay != .off
+        let clock = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+        let audio = microphone ? "with microphone" : "without microphone"
+        let replayHint: String
+        switch replay {
+        case .off: replayHint = "Record this display for agent review · No microphone · Last five minutes"
+        case .starting: replayHint = "Starting recording"
+        case .recording: replayHint = "Pause recording"
+        case .paused: replayHint = "Resume recording"
+        case .review: replayHint = "Recording available for review"
+        }
+        record.isEnabled = state.enabled && !reviewing && replay != .starting
+        record.symbol = reviewing ? "clock" : replay == .paused ? "play.fill" :
+            replay == .recording ? "pause.fill" : "record.circle"
+        record.tint = record.isEnabled ? (replay == .paused ? apricot : coral) : quiet.withAlphaComponent(0.6)
+        record.hint(replayHint)
+        live.symbol = "waveform"
+        caption = error ?? (liveStatus == nil ? state.caption : "Live")
+        live.fill = liveStatus != nil ? apricot : nil
+        live.tint = liveStatus != nil ? ink : .white
+        live.hint(liveStatus.map { "End Live · " + $0 } ?? "Start Quick Tasks with microphone")
+        live.isEnabled = state.enabled
+        if !state.enabled { live.tint = quiet.withAlphaComponent(0.5) }
+        dot = error != nil ? coral : !state.enabled ? quiet : !state.recent.isEmpty ? .systemYellow : apricot
         toolTip = state.detail + " · Drag to move"
         setAccessibilityLabel("PointDesk, " + state.detail)
         power.caption = state.enabled ? "Stop" : "Start"
-        power.fill = state.enabled ? coral.withAlphaComponent(0.17) : cyan
+        power.fill = state.enabled ? coral.withAlphaComponent(0.17) : apricot
         power.tint = state.enabled ? NSColor(srgbRed: 1, green: 0.65, blue: 0.61, alpha: 1) : ink
         power.hint(power.caption + " agent access")
-        pen.fill = drawing ? cyan : nil
+        hide.hint(active ? "Hide controls and discard recording" : "Hide controls")
+        if active {
+            caption = replay == .starting ? "Starting" : reviewing ? "Review" : clock
+            dot = replay == .recording ? coral : .systemYellow
+            if microphone { record.symbol = replay == .recording ? "mic.fill" : record.symbol }
+            live.hint(liveStatus.map { "End Live · " + $0 } ?? "Talk while reviewing or recording")
+            power.caption = reviewing ? "Clear" : replay == .starting ? "Cancel" : "Stop"
+            power.hint(reviewing ? "Discard recording" : replay == .starting ? "Cancel recording" : "Stop recording and keep for review")
+            toolTip = "\(replayHint) · \(clock) · \(audio)" + (liveStatus.map { " · Live · " + $0 } ?? "") + " · Drag to move"
+            setAccessibilityLabel("PointDesk, " + (toolTip ?? ""))
+        }
+        pen.fill = drawing ? apricot : nil
         pen.tint = drawing ? ink : .white
         pen.hint(drawing ? "Finish drawing" : "Draw · \(duration) seconds")
         needsDisplay = true

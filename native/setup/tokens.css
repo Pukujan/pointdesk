@@ -1,0 +1,66 @@
+/* PointDesk dawn palette. Adapted from Opensky, see NOTICE.md. */
+:root {
+  --color-text: #ffffff;
+  --color-text-2: #fbe9ed;
+  --color-text-3: #f7d6cfbd;
+  --color-on-light: #39182f;
+  --color-surface-top: #321b36f7;
+  --color-surface-bottom: #170d1a;
+  --color-surface-solid: #351d38;
+  --color-well: #17092299;
+  --color-line: #ffffff1f;
+  --color-fill: #ffffff1c;
+  --color-fill-hover: #ffffff30;
+  --color-primary: #ffffff;
+  --color-accent: #892e47;
+  --color-sky: #ffaf75;
+  --color-ice: #ffcd98;
+  --color-indigo: #843963;
+  --color-ok: #4fe0b0;
+  --color-warn: #ffc861;
+  --color-stop: #ff8d85;
+  --color-shadow: #210e23a6;
+  --color-glow: #ffb07180;
+  --color-outline: #ffffff80;
+  --color-off: #786273;
+  --color-key-face: #ffe6d8;
+  --color-key-side: #aa797d;
+  --color-daylight: #fff1dd;
+  --color-on-light-2: #61203b;
+  --size-display: 36px;
+  --size-title: 26px;
+  --size-heading: 17px;
+  --size-lead: 16px;
+  --size-body: 15px;
+  --size-label: 14px;
+  --size-caption: 13px;
+  --size-system: 12px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 40px;
+  --radius-window: 24px;
+  --radius-sheet: 22px;
+  --radius-card: 20px;
+  --radius-tile: 14px;
+  --radius-control: 10px;
+  --radius-small: 6px;
+  --radius-pill: 999px;
+  --motion-quick: 200ms;
+  --motion-move: 400ms;
+  --motion-arrive: 700ms;
+  --motion-climb: 1400ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.win {
+  --radius-window: 8px;
+  --radius-sheet: 12px;
+  --radius-card: 8px;
+  --radius-tile: 8px;
+  --radius-control: 6px;
+  --radius-small: 4px;
+  --radius-pill: 8px;
+}

@@ -82,7 +82,7 @@ def exercise(root, server, fixture_capture=False):
         check()
         if observer.poll() is not None or (root / "closed").exists():
             raise RuntimeError("Sample is no longer running.")
-        write = action in ("set_text", "press", "quit")
+        write = action in ("set_text", "press", "press_sequence", "quit")
         reply = rpc("tools/call", name="workspace_action" if write else "workspace_inspect",
                     arguments=dict(values, action=action, app=bundle_id))
         check()
@@ -95,6 +95,11 @@ def exercise(root, server, fixture_capture=False):
             raise RuntimeError(f"Sample {action} failed: {data.get('error', 'unexpected reply')}")
         return data
 
+    # The server's HOME is the disposable sample directory. No changes to
+    # the user's logging choice, and no user logs read by this test.
+    diagnostics = root / ".pointdesk" / "timings"
+    diagnostics.mkdir(parents=True, mode=0o700)
+    (diagnostics / "enabled").touch(mode=0o600)
     signal.alarm(10)
     rpc("initialize", protocolVersion="2025-06-18", capabilities={},
         clientInfo={"name": "pointdesk_background_test", "version": "1"})
@@ -131,7 +136,7 @@ def exercise(root, server, fixture_capture=False):
                     image = base64.b64decode(reply["content"][1]["data"], validate=True)
                     if subprocess.run([str(launcher), "--check-image"], input=image, timeout=3).returncode:
                         raise RuntimeError("The sample's green field was missing from the JPEG.")
-                    print("PASS: Sample-only capture", "reserved" if reserve else "view",
+                    print("PASS: Sample-only capture", "warm" if reserve else "cold",
                           elapsed, "ms")
             windows = workspace("windows")["windows"]
             if (len(windows) != 1 or windows[0]["title"] != "PointDesk " + root.name[:8]
@@ -141,9 +146,20 @@ def exercise(root, server, fixture_capture=False):
             labels = [item["label"] for item in workspace("controls", window=window)["controls"]]
             if labels.count("Sample text") != 1 or labels.count("Check sample") != 1:
                 raise RuntimeError("Expected exactly one sample field and button.")
-            workspace("set_text", window=window, label="Sample text", text="sample-" + root.name[-8:])
+            workspace("set_text", window=window, label="Sample text", background=False, text="sample-" + root.name[-8:])
             workspace("press", window=window, label="Check sample")
             wait_for("verified")
+            buttons = ["1", "5", "0", "0", "0", "Add", "5", "0", "0", "0", "Equals"]
+            start = time.monotonic()
+            if "press_sequence" in actions:
+                result = workspace("press_sequence", labels=buttons)
+                assert result["pressed"] == len(buttons)
+            else:
+                for name in buttons:
+                    workspace("press", window=window, label=name)
+            wait_for("sequence-ok")
+            print("11 verified keypad presses took", round(1000*(time.monotonic()-start)), "ms",
+                  "(single request)" if "press_sequence" in actions else "(individual requests)")
             if browser:
                 wait_for("browser-ready")
                 if not workspace("controls", window=window)["truncated"]:
@@ -179,6 +195,20 @@ def exercise(root, server, fixture_capture=False):
             if observer.wait(timeout=4):
                 raise RuntimeError("Sample observer failed.")
             check()
+            if browser:
+                raw = (diagnostics / "actions.jsonl").read_text()
+                entries = [json.loads(line) for line in raw.splitlines()]
+                scans = {entry.get("control_scan") for entry in entries}
+                if not {"unique", "ambiguous", "truncated", "missing"} <= scans:
+                    raise RuntimeError("Missing diagnostic outcomes for native lookups.")
+                if any(s in raw for s in ("Show all", "New Tab", "sample.invalid", bundle_id, window)):
+                    raise RuntimeError("Private sample data appeared in the timing log.")
+                if fixture_capture:
+                    captures = [row for row in entries if row["operation"] == "screen_snapshot.current"]
+                    if len(captures) != 2 or not all({"source_ms", "frame_ms", "encode_ms"} <= row.keys()
+                                                     for row in captures):
+                        raise RuntimeError("Missing capture-stage diagnostics.")
+                print("PASS: Diagnostic outcomes and redaction.")
             print("PASS: Sample verified its background field and button, then exited without changing focus.")
         finally:
             signal.alarm(0)

@@ -194,6 +194,7 @@ final class Marker: NSObject {
         didSet { if ![10.0, 15.0, 20.0].contains(duration) { duration = 10 } }
     }
     var onExit: (() -> Void)?
+    var onPenUp: ((MarkerTrail, TimeInterval) -> Void)?
     var hasInk: Bool { !trail.isEmpty }
     fileprivate private(set) var drawing = false
     fileprivate private(set) var trail = MarkerTrail()
@@ -254,7 +255,11 @@ final class Marker: NSObject {
         invalidate(dirty)
     }
 
-    fileprivate func end() { trail.end() }
+    fileprivate func end() {
+        guard trail.hasTip else { return }
+        trail.end()
+        if hasInk { onPenUp?(trail, now) }
+    }
 
     @objc private func tick(_ timer: Timer) {
         let dirty = trail.bounds

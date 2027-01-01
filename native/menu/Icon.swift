@@ -1,6 +1,6 @@
 import AppKit
 
-// A pointer and the same cyan ring used in a PointDesk capture. Generate all
+// A pointer and a sunset-colored ring. Generate all
 // icon sizes locally so the application bundle needs no downloaded assets.
 enum AppIcon {
     static func write(to folder: URL) throws {
@@ -13,13 +13,13 @@ enum AppIcon {
                                               bytesPerRow: 0, bitsPerPixel: 0)!
                 let context = NSGraphicsContext(bitmapImageRep: bitmap)!.cgContext
                 context.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
-                let ink = CGColor(srgbRed: 0.055, green: 0.098, blue: 0.135, alpha: 1)
-                let cyan = CGColor(srgbRed: 0.18, green: 0.93, blue: 0.98, alpha: 1)
+                let ink = CGColor(srgbRed: 0.12, green: 0.065, blue: 0.16, alpha: 1)
+                let apricot = CGColor(srgbRed: 1.0, green: 0.65, blue: 0.45, alpha: 1)
                 context.addPath(CGPath(roundedRect: CGRect(x: 92, y: 92, width: 840, height: 840),
                                        cornerWidth: 195, cornerHeight: 195, transform: nil))
                 context.setFillColor(ink)
                 context.fillPath()
-                context.setStrokeColor(cyan)
+                context.setStrokeColor(apricot)
                 context.setLineWidth(70)
                 context.strokeEllipse(in: CGRect(x: 237, y: 332, width: 454, height: 454))
                 let pointer = CGMutablePath()
